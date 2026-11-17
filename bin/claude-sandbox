@@ -4,7 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SCRIPT_DIR/common-sandbox.sh"
 
-handle_maintenance_flags "$1"
+parse_launcher_flags "$@"
+set -- "${LAUNCHER_ARGS[@]}"
+handle_maintenance_flags "${1:-}"
 
 # --- Claude-Specific Paths ---
 SHARED_GCLOUD_DIR="$BASE_SANDBOX_DIR/shared_gcloud"
@@ -71,7 +73,7 @@ fi
 
 echo "⚙️ Session home with copied config: $SANDBOX_HOME -> /root"
 
-# SANDBOX_NON_INTERACTIVE=1 (set by review-pr --non-interactive) runs the prompt
+# SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) runs the prompt
 # headless: print the answer and exit.
 CLAUDE_FLAGS=(--dangerously-skip-permissions)
 [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ] && CLAUDE_FLAGS+=(-p)

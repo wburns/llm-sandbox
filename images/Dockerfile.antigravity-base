@@ -1,0 +1,12 @@
+FROM agent-base-sandbox:latest
+
+# Install the official Antigravity CLI (agy) with Google's installer, into /usr/local/bin
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
+
+# Verify the executable is in $PATH
+RUN command -v agy
+
+WORKDIR /workspace
+
+# Launch straight into Antigravity
+CMD ["agy"]

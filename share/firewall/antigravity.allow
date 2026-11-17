@@ -1,0 +1,7 @@
+# Antigravity CLI (agy) endpoints, for the GEMINI_API_KEY setup the sandbox uses.
+
+# Gemini API (model requests)
+generativelanguage.googleapis.com
+
+# Self-updater: agy checks for and downloads new releases in the background
+antigravity-cli-auto-updater-974169037036.us-central1.run.app

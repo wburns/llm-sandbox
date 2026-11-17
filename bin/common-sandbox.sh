@@ -42,6 +42,24 @@ _prune_dangling_worktrees() {
     done
 }
 
+# parse_launcher_flags "$@" - handles the option shared by every launcher:
+#   -n | --non-interactive <prompt...>  run the prompt unattended (headless agent, no
+#                                       tty, merged back without asking; see
+#                                       SANDBOX_NON_INTERACTIVE and SANDBOX_EXIT_ACTION)
+# It must be the first argument. The remaining arguments are left in LAUNCHER_ARGS,
+# so a launcher does: parse_launcher_flags "$@"; set -- "${LAUNCHER_ARGS[@]}"
+parse_launcher_flags() {
+    LAUNCHER_ARGS=("$@")
+    if [ "${1:-}" = "--non-interactive" ] || [ "${1:-}" = "-n" ]; then
+        if [ "$#" -lt 2 ]; then
+            echo "ERROR: $1 needs a prompt, e.g. $(basename "$0") $1 \"fix the failing test\"" >&2
+            exit 1
+        fi
+        export SANDBOX_NON_INTERACTIVE=1
+        LAUNCHER_ARGS=("${@:2}")
+    fi
+}
+
 handle_maintenance_flags() {
     local action="$1"
     local repos=()
@@ -533,8 +551,10 @@ _cleanup_and_merge_prompt() {
         echo ""
 
         if [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ]; then
-            # Unattended run (e.g. review-pr --non-interactive): nobody to ask, never merge.
-            ACTION=n
+            # Unattended run (--non-interactive): nobody to ask. Merge by default (a
+            # conflict still keeps the branch); a caller can set SANDBOX_EXIT_ACTION to
+            # k (keep the branch) or n (discard it) instead, as review-pr does.
+            ACTION="${SANDBOX_EXIT_ACTION:-y}"
         else
             read -r -p "👉 Merge changes back into '$CURRENT_BRANCH'? [Y: merge (default) / k: keep branch / n: discard]: " ACTION </dev/tty
         fi

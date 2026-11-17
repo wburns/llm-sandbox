@@ -4,7 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SCRIPT_DIR/common-sandbox.sh"
 
-handle_maintenance_flags "$1"
+parse_launcher_flags "$@"
+set -- "${LAUNCHER_ARGS[@]}"
+handle_maintenance_flags "${1:-}"
 
 # Interactive sessions skip tool-approval prompts, like the Claude and Gemini
 # launchers (the container is the sandbox). --auto-approve is ignored in an
@@ -16,7 +18,7 @@ handle_maintenance_flags "$1"
 # subcommand are taken as an initial prompt: bob-prompt starts `bob chat` on a
 # pty and types the prompt into it once the UI is ready.
 #
-# SANDBOX_NON_INTERACTIVE=1 (set by review-pr --non-interactive) is the exception:
+# SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) is the exception:
 # the prompt runs headless as `bob run`, which needs BOB_API_KEY.
 INITIAL_PROMPT=""
 case "${1:-}" in

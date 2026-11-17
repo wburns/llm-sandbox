@@ -371,6 +371,7 @@ stage_previous_logs() {
         claude) note_file="$home/.claude/CLAUDE.md" ;;
         gemini) note_file="$home/.gemini/GEMINI.md" ;;
         codex)  note_file="$home/.codex/AGENTS.md" ;;
+        antigravity) note_file="$home/.gemini/GEMINI.md" ;;
         *)      return 0 ;;
     esac
     local begin='<!-- llm-sandbox resume begin -->' end='<!-- llm-sandbox resume end -->'
@@ -556,6 +557,29 @@ do_resume() {
                 -- "${CODEX_INVOKE[@]}"
             ;;
 
+        antigravity)
+            local TOOL_PODMAN_ARGS=(
+                -e CLI_TOOL_NAME="antigravity"
+            )
+            local AGY_SETTINGS='{"trustedWorkspaces":["/workspace"]'
+            if [ -n "${GEMINI_API_KEY:-}" ]; then
+                TOOL_PODMAN_ARGS+=(-e GEMINI_API_KEY)
+                AGY_SETTINGS+=',"modelProvider":"gemini"'
+            fi
+            AGY_SETTINGS+='}'
+
+            local AGY_INVOKE
+            if [ "${#PASSED_CMD[@]}" -gt 0 ]; then
+                AGY_INVOKE=("${PASSED_CMD[@]}")
+            else
+                AGY_INVOKE=(agy --dangerously-skip-permissions --settings "$AGY_SETTINGS" --continue)
+            fi
+
+            run_agent_container "antigravity-dev-sandbox:latest" \
+                "${TOOL_PODMAN_ARGS[@]}" \
+                -- "${AGY_INVOKE[@]}"
+            ;;
+
         *)
             die "Unknown agent '$AGENT'."
             ;;
@@ -589,6 +613,7 @@ do_pack() {
         claude) history=(.claude/projects .claude/history.jsonl) ;;
         gemini) history=(.gemini/tmp .gemini/history .gemini/projects.json) ;;
         codex)  history=(.codex/sessions .codex/history.jsonl) ;;
+        antigravity) history=(.gemini/antigravity-cli/conversations .gemini/antigravity-cli/conversation_summaries.db .gemini/antigravity-cli/brain) ;;
         *)      die "Unknown agent '$agent'." ;;
     esac
     local paths=("$sname/session/.session-info") p found=false
@@ -622,7 +647,7 @@ do_pack() {
 # seed_session_config <session-home> <agent>
 # The archive holds only conversation history, so give the restored session the
 # same rules, skills and settings a fresh launch would (this mirrors what
-# bob-sandbox / claude-sandbox / gemini-sandbox / codex-sandbox seed). llm-sandbox resume does not
+# bob-sandbox / claude-sandbox / gemini-sandbox / codex-sandbox / antigravity-sandbox seed). llm-sandbox resume does not
 # seed anything itself. Bob's login is seeded by llm-sandbox resume from the host.
 seed_session_config() {
     local home="$1" agent="$2"
@@ -649,6 +674,12 @@ seed_session_config() {
             seed_from_host "$HOME/.agents" "$home/.agents" skills
             seed_from_host "$HOME/.codex" "$home/.codex" config.toml AGENTS.md
             compile_rules "$home/.codex/AGENTS.md" "$SHIPPED_RULES_DIR" "$HOME/.codex/rules"
+            ;;
+        antigravity)
+            seed_shipped skills "$home/.gemini/skills"
+            seed_from_host "$HOME/.gemini" "$home/.gemini" skills config GEMINI.md
+            seed_from_host "$HOME/.gemini/antigravity-cli" "$home/.gemini/antigravity-cli" settings.json skills
+            compile_rules "$home/.gemini/GEMINI.md" "$SHIPPED_RULES_DIR" "$HOME/.gemini/rules"
             ;;
         *)
             die "Unknown agent '$agent'."

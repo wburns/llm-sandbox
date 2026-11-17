@@ -4,7 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SCRIPT_DIR/common-sandbox.sh"
 
-handle_maintenance_flags "$1"
+parse_launcher_flags "$@"
+set -- "${LAUNCHER_ARGS[@]}"
+handle_maintenance_flags "${1:-}"
 
 # Gemini-specific paths
 GEMINI_CONFIG_DIR="$HOME/.gemini"
@@ -38,7 +40,7 @@ if [ -n "$GEMINI_API_KEY" ]; then
     TOOL_PODMAN_ARGS+=(-e GEMINI_API_KEY)  # by name, so the key isn't on the command line
 fi
 
-# SANDBOX_NON_INTERACTIVE=1 (set by review-pr --non-interactive) runs the prompt
+# SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) runs the prompt
 # headless: gemini -p prints the answer and exits.
 GEMINI_CMD=(gemini --approval-mode=yolo)
 if [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ]; then

@@ -1,7 +1,8 @@
 # llm-sandbox
 
 Run LLM coding agents ([IBM Bob](https://bob.ibm.com), [Claude Code](https://claude.com/claude-code),
-[Gemini CLI](https://github.com/google-gemini/gemini-cli), [OpenAI Codex](https://learn.chatgpt.com/docs/codex/cli)) in **ephemeral Podman (or Docker) containers**, each working in its
+[Gemini CLI](https://github.com/google-gemini/gemini-cli), [OpenAI Codex](https://learn.chatgpt.com/docs/codex/cli),
+[Google Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli)) in **ephemeral Podman (or Docker) containers**, each working in its
 own throw-away **git worktree**. When the session ends you choose whether to merge the agent's commits back,
 keep the branch, or discard everything.
 
@@ -15,22 +16,24 @@ keep the branch, or discard everything.
 fedora:latest
    └── agent-base-sandbox   (JDK, Maven, Node, git, gh, podman, ripwire)
           ├── bob-dev-sandbox
+          ├── antigravity-dev-sandbox
           ├── claude-dev-sandbox
           ├── codex-dev-sandbox
           └── gemini-dev-sandbox
 ```
 
-- `bob-sandbox`, `claude-sandbox`, `gemini-sandbox`, `codex-sandbox` – launchers. Each creates a worktree of the current git
+- `bob-sandbox`, `claude-sandbox`, `gemini-sandbox`, `codex-sandbox`, `antigravity-sandbox` – launchers. Each creates a worktree of the current git
   repository on a temporary branch, starts the matching container, and on exit offers to merge the result.
-- `review-pr [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex>` – checks out a GitHub PR
+  `<launcher> -n "<prompt>"` fires a one-shot task instead (see [Usage](#usage)).
+- `review-pr [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity>` – checks out a GitHub PR
   with `gh` and starts the chosen launcher with a prompt to review the branch.
   - `--batch <batch-id>` (letters, digits, `.`, `_`, `-`) tells the reviewer to record it as a `batch::` property in its
     Logseq log, so related reviews can be grouped.
   - `--non-interactive` runs the review unattended: the agent runs headless (`claude -p`, `gemini -p`, `codex exec`,
-    `bob run`) with no tty, so it can be scripted or run in parallel. Nothing is merged back (the session branch is
+    `agy -p`, `bob run`) with no tty, so it can be scripted or run in parallel. Nothing is merged back (the session branch is
     discarded), and a PR branch that can't be fast-forwarded is an error instead of a delete prompt. Bob needs
     `BOB_API_KEY` for this.
-- `fix-issue <issue-number> <bob|gemini|claude|codex>` – reads the GitHub issue title with `gh`, creates and checks out a
+- `fix-issue <issue-number> <bob|gemini|claude|codex|antigravity>` – reads the GitHub issue title with `gh`, creates and checks out a
   branch named `<issue-number>_<short_words_from_title>`, and starts the chosen launcher with a prompt to fix the
   issue using the `fix-github` skill.
 - `llm-sandbox [attach | resume | pack | unpack] [options] [<session>] [command...]` – browse and manage sandbox sessions.
@@ -109,7 +112,7 @@ VM's network, not the Mac's.
 ```bash
 ./install.sh              # install files, symlinks and the systemd user service
 ./install.sh --no-service # skip the systemd service
-./install.sh --no-agent-config # don't copy rules/skills into ~/.bob, ~/.claude, ~/.gemini, ~/.codex
+./install.sh --no-agent-config # don't copy rules/skills into ~/.bob, ~/.claude, ~/.gemini, ~/.codex, ~/.gemini/antigravity-cli
 ./install.sh --uninstall  # remove everything the installer created
 ```
 
@@ -122,13 +125,14 @@ By default:
 
 - files are copied to `~/.local/share/llm-sandbox`
 - commands are symlinked into `~/.local/bin`: `review-pr`, `fix-issue`, `llm-sandbox` and `common-sandbox`
-  always, and `bob-sandbox` / `claude-sandbox` / `gemini-sandbox` / `codex-sandbox` only for agents whose config directory exists
+  always, and `bob-sandbox` / `claude-sandbox` / `gemini-sandbox` / `codex-sandbox` / `antigravity-sandbox` only for agents whose config directory exists
   (a link from an earlier install for an agent that is no longer found is removed)
-- `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini` and `~/.codex` already exist (under
-  `rules/` and `skills/`); the installer lists which agents it found and skips the rest
+- `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex` and
+  `~/.gemini/antigravity-cli` already exist (under `rules/` and `skills/`); the installer lists which agents it found and
+  skips the rest. (Antigravity only reads the `skills/` there; its rules come from `~/.gemini/rules`, like Gemini's.)
 - the unit is written to `~/.config/systemd/user/llm-sandbox-update.service`
 
-Override with `INSTALL_DIR`, `BIN_DIR`, `UNIT_DIR`, `BOB_DIR`, `CLAUDE_DIR`, `GEMINI_DIR` and `CODEX_DIR`.
+Override with `INSTALL_DIR`, `BIN_DIR`, `UNIT_DIR`, `BOB_DIR`, `CLAUDE_DIR`, `GEMINI_DIR`, `CODEX_DIR` and `ANTIGRAVITY_DIR`.
 
 Build the images for the first time (or trigger an update at any time):
 
@@ -149,7 +153,21 @@ bob-sandbox
 claude-sandbox
 gemini-sandbox
 codex-sandbox
+antigravity-sandbox
 ```
+
+One-shot tasks: `-n` / `--non-interactive` (first argument, followed by the prompt) runs the prompt unattended
+and exits when the agent is done:
+
+```bash
+claude-sandbox -n "fix the failing test in FooTest"
+```
+
+The agent runs headless (`claude -p`, `gemini -p`, `codex exec`, `agy -p`, `bob run`) with no tty, so it can be scripted or
+run in parallel; its answer is printed to the terminal. Uncommitted work is auto-committed and merged back into
+the branch you started from without asking, then the worktree is removed. If the merge can't be done (a conflict,
+or the main checkout has moved to another branch and has local changes) the session branch is kept and its name
+is printed. Quote the prompt as one argument. Bob needs `BOB_API_KEY` for this.
 
 Maintenance (same flags on every launcher and on `common-sandbox`):
 
@@ -218,7 +236,7 @@ own directory. `pack` still includes only that directory.
 ### What the containers see
 
 Each session gets its own home directory (`$BASE_SANDBOX_DIR/sessions/<agent>_<id>`) mounted as `/root`. The host's
-agent directories (`~/.bob`, `~/.claude`, `~/.gemini`) are **never mounted**. Instead, the launcher copies a small
+agent directories (`~/.bob`, `~/.claude`, `~/.gemini`, which includes `~/.gemini/antigravity-cli`) are **never mounted**. Instead, the launcher copies a small
 allow-list of files into the session home before the container starts, and the agent works on those copies. History,
 logs, caches and any other changes the agent makes stay in the session home, so concurrent sessions never share a
 live file and nothing can modify your host config directly.
@@ -229,13 +247,14 @@ live file and nothing can modify your host config directly.
 | Claude | Vertex AI via gcloud (cache in `$BASE_SANDBOX_DIR/shared_gcloud`), else `ANTHROPIC_*` environment variables (see below) | `~/.claude/{settings.json,skills,CLAUDE.md}`, `~/.claude.json` | `~/.claude/CLAUDE.md` from `rules/` |
 | Gemini | `GEMINI_API_KEY` environment variable | `~/.gemini/{settings.json,.env,skills,policies,GEMINI.md}` | `~/.gemini/GEMINI.md` from `rules/` |
 | Codex | Login saved in `~/.codex/auth.json` (created or updated on exit, **synced back**) | `~/.codex/{config.toml,AGENTS.md}`, `~/.agents/skills` | `~/.codex/AGENTS.md` from `rules/`; `/workspace` marked trusted in `config.toml` |
+| Antigravity | `GEMINI_API_KEY` environment variable | `~/.gemini/{skills,config,GEMINI.md}`, `~/.gemini/antigravity-cli/{settings.json,skills}` | `~/.gemini/GEMINI.md` from `rules/`; `/workspace` trusted and the API-key provider selected through `agy --settings` |
 
 Files that don't exist on the host are skipped.
 
 #### Authentication
 
-An agent's image is built when its config directory (`~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex`, or `BOB_DIR` /
-`CLAUDE_DIR` / `GEMINI_DIR` / `CODEX_DIR`) exists, whatever credentials you have: the `just` recipe and the startup service never
+An agent's image is built when its config directory (`~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex`,
+`~/.gemini/antigravity-cli`, or `BOB_DIR` / `CLAUDE_DIR` / `GEMINI_DIR` / `CODEX_DIR` / `ANTIGRAVITY_DIR`) exists, whatever credentials you have: the `just` recipe and the startup service never
 check `CLAUDE_VERTEX_PROJECT_ID`, `ANTHROPIC_*`, `GEMINI_API_KEY` or `auth-secrets.json`. These only matter when you
 launch an agent.
 
@@ -270,6 +289,10 @@ logins, other Bob auth methods, ...) are not wired up; adapt the launchers if yo
   to persist. `settings.json` (which selects the API-key login method) is copied in, but changes made to it inside
   a sandbox are discarded.
 
+- **Antigravity:** export `GEMINI_API_KEY` on the host; it is forwarded into every container and `agy` is started with
+  `--settings '{"modelProvider":"gemini",...}'` so it uses that key (the Google login keeps its token in the host's
+  keyring, which the container doesn't have). If it is unset, `antigravity-sandbox` prints a warning and starts anyway.
+  `agy` has no positional prompt, so an argument is passed with `-i` (interactive) or, with `-n`, `-p` (headless).
 - **Codex:** `auth.json` is copied into the session if it exists, and `codex-sandbox` starts either way. If it
   doesn't exist yet, choose *Sign in with ChatGPT* (or another method) at Codex's prompt. When the session ends, the
   exit trap writes the file back to the host if Codex created or changed it, exactly as for Bob. `OPENAI_API_KEY` is
@@ -311,8 +334,8 @@ in the matching launcher; it is then synced back on exit (and may be absent on t
 Still shared with the host (bind-mounted read-write): the shared Maven cache (`~/.m2/repository`, all four) and
 Claude's gcloud cache described above.
 
-Claude, Gemini and Codex have no rules directory of their own, only a single context file. So `claude-sandbox`,
-`gemini-sandbox` and `codex-sandbox` concatenate every `*.md` and `*.txt` file in the host's `~/.claude/rules` /
+Claude, Gemini, Antigravity and Codex have no rules directory of their own, only a single context file. So `claude-sandbox`,
+`gemini-sandbox`, `antigravity-sandbox` and `codex-sandbox` concatenate every `*.md` and `*.txt` file in the host's `~/.claude/rules` /
 `~/.gemini/rules` / `~/.codex/rules` into `CLAUDE.md` / `GEMINI.md` / `AGENTS.md` inside the session home on each launch (see `compile_rules`). The host's own
 `CLAUDE.md` / `GEMINI.md` is never modified; the copy is kept as-is when there are no rule files. Skills are plain
 `SKILL.md` directories that rely on each tool's own skill discovery; the launchers do not process them.
@@ -320,7 +343,7 @@ Claude, Gemini and Codex have no rules directory of their own, only a single con
 Notes:
 
 - By default `install.sh` also writes to the host: it copies `rules/` and `skills/` into whichever of `~/.bob`,
-  `~/.claude`, `~/.gemini` and `~/.codex` exist, so host-side runs of those tools pick them up too. Use `--no-agent-config` to leave those directories
+  `~/.claude`, `~/.gemini`, `~/.codex` and `~/.gemini/antigravity-cli` exist, so host-side runs of those tools pick them up too. Use `--no-agent-config` to leave those directories
   alone; sandboxes still get the rules and skills from the install directory. The launchers never write to those
   directories.
 - Re-running `install.sh` overwrites files with the same name; other files you keep in those directories are
@@ -349,7 +372,8 @@ LLM_SANDBOX_FIREWALL=1 gemini-sandbox
 
 The allowlist is [`share/firewall/common.allow`](share/firewall/common.allow) (GitHub, Maven Central, npm) + the agent's
 own file ([`bob.allow`](share/firewall/bob.allow), [`claude.allow`](share/firewall/claude.allow),
-[`codex.allow`](share/firewall/codex.allow) or [`gemini.allow`](share/firewall/gemini.allow)) + `~/.config/llm-sandbox/allowed-domains`
+[`codex.allow`](share/firewall/codex.allow), [`gemini.allow`](share/firewall/gemini.allow) or
+[`antigravity.allow`](share/firewall/antigravity.allow)) + `~/.config/llm-sandbox/allowed-domains`
 (one host per line; `*.example.com` allows subdomains; `#` comments) + `LLM_SANDBOX_ALLOWED_DOMAINS`. When the session
 ends, the hosts the proxy refused are listed so you can tell what to add. If you use `ANTHROPIC_BASE_URL` or another
 gateway, add its host yourself.
@@ -364,7 +388,7 @@ gist), so this limits where the agent can talk, not what it can send there; and 
 |---|---|---|
 | `BASE_SANDBOX_DIR` | `~/.local/share/llm_sandbox_homes` | Session homes, worktrees, shared Maven/gcloud caches |
 | `BOB_API_KEY` | – | Bob API key, required for headless `bob run` (`review-pr --non-interactive`); forwarded to the Bob container |
-| `GEMINI_API_KEY` | – | Gemini authentication; forwarded to the Gemini container |
+| `GEMINI_API_KEY` | – | Gemini / Antigravity authentication; forwarded to the Gemini and Antigravity containers |
 | `CLAUDE_VERTEX_PROJECT_ID` | – | Claude authentication: Google Cloud project ID for Vertex AI. See [Setting the Vertex project](#setting-the-vertex-project) |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` | – | Claude authentication when `CLAUDE_VERTEX_PROJECT_ID` is unset; all `ANTHROPIC_*` variables are forwarded |
 | `LLM_SANDBOX_BACKEND` | auto | Force the container runtime: `podman` or `docker` (default: podman if running, else docker) |

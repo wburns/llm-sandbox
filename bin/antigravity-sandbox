@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+source "$SCRIPT_DIR/common-sandbox.sh"
+
+parse_launcher_flags "$@"
+set -- "${LAUNCHER_ARGS[@]}"
+handle_maintenance_flags "${1:-}"
+
+# Antigravity CLI (agy) keeps its config under ~/.gemini, next to Gemini CLI's
+GEMINI_DIR="$HOME/.gemini"
+ANTIGRAVITY_CONFIG_DIR="$GEMINI_DIR/antigravity-cli"
+GEMINI_RULES_DIR="$GEMINI_DIR/rules"
+
+mkdir -p "$ANTIGRAVITY_CONFIG_DIR"
+
+# Initialize worktree environment with prefix 'antigravity'
+init_worktree_environment "antigravity"
+
+# Seed the session home (/root) with copies of the host config. The agent works
+# on the copies; the host's ~/.gemini is never mounted. The skills shipped with
+# llm-sandbox go in first; the host's own (if any) are layered on top.
+seed_shipped skills "$SANDBOX_HOME/.gemini/skills"
+seed_from_host "$GEMINI_DIR" "$SANDBOX_HOME/.gemini" skills config GEMINI.md
+seed_from_host "$ANTIGRAVITY_CONFIG_DIR" "$SANDBOX_HOME/.gemini/antigravity-cli" settings.json skills
+
+# Rules (shipped, then the host's, which win on a name clash) are compiled into
+# the session's GEMINI.md, replacing the copied one.
+compile_rules "$SANDBOX_HOME/.gemini/GEMINI.md" "$SHIPPED_RULES_DIR" "$GEMINI_RULES_DIR"
+
+# The workspace is a throwaway worktree inside the container, so always trust it.
+# --settings applies for this run only and is layered over the copied settings.json.
+AGY_SETTINGS='{"trustedWorkspaces":["/workspace"]'
+
+TOOL_PODMAN_ARGS=(
+    -e CLI_TOOL_NAME="antigravity"
+)
+
+# Auth is the GEMINI_API_KEY environment variable, forwarded on every launch.
+# (A Google login needs the host's keyring, which the container doesn't have.)
+if [ -n "$GEMINI_API_KEY" ]; then
+    TOOL_PODMAN_ARGS+=(-e GEMINI_API_KEY)  # by name, so the key isn't on the command line
+    AGY_SETTINGS+=',"modelProvider":"gemini"'
+else
+    echo "⚠️ GEMINI_API_KEY is not set; Antigravity can't use a Google login inside the container."
+fi
+AGY_SETTINGS+='}'
+
+# SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) runs the prompt
+# headless: agy -p prints the answer and exits. Otherwise an argument is the
+# initial prompt of the interactive session (agy has no positional prompt).
+AGY_CMD=(agy --dangerously-skip-permissions --settings "$AGY_SETTINGS")
+if [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ]; then
+    AGY_CMD+=(-p)
+elif [ "$#" -gt 0 ]; then
+    AGY_CMD+=(-i)
+fi
+
+# Run the container (pass any CLI command arguments)
+run_agent_container "antigravity-dev-sandbox:latest" \
+    "${TOOL_PODMAN_ARGS[@]}" \
+    -- "${AGY_CMD[@]}" "$@"

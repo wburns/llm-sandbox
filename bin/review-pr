@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # 1. Parse options and validate argument count
-USAGE="Usage: $0 [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex>"
+USAGE="Usage: $0 [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity>"
 BATCH_ID=""
 NON_INTERACTIVE=false
 POSITIONAL=()
@@ -55,10 +55,10 @@ fi
 
 # 3. Validate reviewer value
 case "$REVIEWER" in
-    bob|gemini|claude|codex)
+    bob|gemini|claude|codex|antigravity)
         ;;
     *)
-        echo "Error: Invalid reviewer '$REVIEWER'. Allowed options: bob, gemini, claude, codex" >&2
+        echo "Error: Invalid reviewer '$REVIEWER'. Allowed options: bob, gemini, claude, codex, antigravity" >&2
         exit 1
         ;;
 esac
@@ -145,8 +145,9 @@ if [[ -n "$BATCH_ID" ]]; then
 fi
 echo "Executing: $EXECUTABLE \"$PROMPT\""
 if [[ "$NON_INTERACTIVE" == true ]]; then
-    # Headless run, no tty, no merge-back prompt (see SANDBOX_NON_INTERACTIVE in common-sandbox.sh)
-    SANDBOX_NON_INTERACTIVE=1 SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
+    # Headless run, no tty, no merge-back prompt; the session branch is discarded, not merged
+    # into the PR branch (see SANDBOX_NON_INTERACTIVE / SANDBOX_EXIT_ACTION in common-sandbox.sh)
+    SANDBOX_NON_INTERACTIVE=1 SANDBOX_EXIT_ACTION=n SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
 else
     SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
 fi

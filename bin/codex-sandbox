@@ -4,7 +4,9 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 source "$SCRIPT_DIR/common-sandbox.sh"
 
-handle_maintenance_flags "$1"
+parse_launcher_flags "$@"
+set -- "${LAUNCHER_ARGS[@]}"
+handle_maintenance_flags "${1:-}"
 
 # Codex-specific paths
 CODEX_CONFIG_DIR="$HOME/.codex"
@@ -42,7 +44,7 @@ TOOL_PODMAN_ARGS=(
     -e CLI_TOOL_NAME="codex"
 )
 
-# SANDBOX_NON_INTERACTIVE=1 (set by review-pr --non-interactive) runs the prompt
+# SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) runs the prompt
 # headless with `codex exec`.
 CODEX_CMD=(codex)
 [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ] && CODEX_CMD+=(exec)
