@@ -25,6 +25,15 @@ fedora:latest
 - `bob-sandbox`, `claude-sandbox`, `gemini-sandbox`, `codex-sandbox`, `antigravity-sandbox` – launchers. Each creates a worktree of the current git
   repository on a temporary branch, starts the matching container, and on exit offers to merge the result.
   `<launcher> -n "<prompt>"` fires a one-shot task instead (see [Usage](#usage)).
+- `bob-isx`, `claude-isx`, `gemini-isx`, `codex-isx` `[--parent <template>] [--rebuild]` – like the `-sandbox` launchers, but the
+  sandbox is an [isx](https://isx.run) instance (a full Linux workstation) instead of a container. They need `isx`
+  (with `isx init` done) and the agent's credential configured in isx. The first run in a repository creates and builds
+  an isx template for it and that agent (`isx-<repo>-<hash>-<agent>`, written to `~/.config/incus-spawn/images/`;
+  `tpl-java` parent for Maven/Gradle projects, `tpl-minimal` otherwise, or `--parent` / `ISX_SANDBOX_PARENT`). Later
+  runs reuse it; `--rebuild` refreshes it. Each run branches the template, pushes your checked-out commit into the
+  instance, checks out your current branch there and starts the agent. On exit the instance's commits are fetched over
+  the `isx://` remote and you choose to merge them into your branch, keep the instance or discard it. Uncommitted
+  changes in your working tree are not copied, as with the other launchers. There is no Antigravity launcher: isx has no tool for it.
 - `review-pr [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity>` – checks out a GitHub PR
   with `gh` and starts the chosen launcher with a prompt to review the branch.
   - `--batch <batch-id>` (letters, digits, `.`, `_`, `-`) tells the reviewer to record it as a `batch::` property in its

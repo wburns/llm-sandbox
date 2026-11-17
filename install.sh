@@ -7,7 +7,7 @@
 #     $INSTALL_DIR. The launchers seed every sandbox session with the rules/ and
 #     skills/ found there; the agent config directories below are layered on top.
 #   - symlinks the commands into $BIN_DIR: review-pr, fix-issue, llm-sandbox and
-#     common-sandbox always, and bob-sandbox, claude-sandbox, gemini-sandbox, codex-sandbox,
+#     common-sandbox and the isx launchers (bob-isx, claude-isx, gemini-isx, codex-isx) always, and bob-sandbox, claude-sandbox, gemini-sandbox, codex-sandbox,
 #     antigravity-sandbox only for agents whose config directory ($BOB_DIR, $CLAUDE_DIR,
 #     $GEMINI_DIR, $CODEX_DIR, $ANTIGRAVITY_DIR) exists
 #   - unless --no-agent-config is given, also copies the shared rules/ and skills/
@@ -52,6 +52,10 @@ LINKS=(
     "antigravity-sandbox:antigravity-sandbox"
     "review-pr:review-pr"
     "fix-issue:fix-issue"
+    "bob-isx:bob-isx"
+    "claude-isx:claude-isx"
+    "gemini-isx:gemini-isx"
+    "codex-isx:codex-isx"
     "common-sandbox:common-sandbox.sh"
     "llm-sandbox:llm-sandbox"
 )

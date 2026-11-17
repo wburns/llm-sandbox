@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # read by common-isx.sh
+set -euo pipefail
+
+ISX_AGENT_TOOL="codex"
+ISX_AGENT_SHORT="codex"
+ISX_AGENT_NAME="Codex CLI"
+# shellcheck source=common-isx.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"
