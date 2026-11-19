@@ -5,5 +5,10 @@ set -euo pipefail
 ISX_AGENT_TOOL="codex"
 ISX_AGENT_SHORT="codex"
 ISX_AGENT_NAME="Codex CLI"
+ISX_AGENT_HEADLESS="codex exec"
+ISX_AGENT_CONFIG_DIR=".codex"
+ISX_AGENT_SKILLS_DIR=".agents/skills"
+ISX_AGENT_CONTEXT_FILE="AGENTS.md"
+ISX_AGENT_INTERACTIVE='codex %s'
 # shellcheck source=common-isx.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"

@@ -25,23 +25,30 @@ fedora:latest
 - `bob-sandbox`, `claude-sandbox`, `gemini-sandbox`, `codex-sandbox`, `antigravity-sandbox` – launchers. Each creates a worktree of the current git
   repository on a temporary branch, starts the matching container, and on exit offers to merge the result.
   `<launcher> -n "<prompt>"` fires a one-shot task instead (see [Usage](#usage)).
-- `bob-isx`, `claude-isx`, `gemini-isx`, `codex-isx` `[--parent <template>] [--rebuild]` – like the `-sandbox` launchers, but the
+- `bob-isx`, `claude-isx`, `gemini-isx`, `codex-isx`, `enmaas-isx` `[--parent <template>] [--rebuild] [-n <prompt>]` – like the `-sandbox` launchers, but the
   sandbox is an [isx](https://isx.run) instance (a full Linux workstation) instead of a container. They need `isx`
   (with `isx init` done) and the agent's credential configured in isx. The first run in a repository creates and builds
   an isx template for it and that agent (`isx-<repo>-<hash>-<agent>`, written to `~/.config/incus-spawn/images/`;
-  `tpl-java` parent for Maven/Gradle projects, `tpl-minimal` otherwise, or `--parent` / `ISX_SANDBOX_PARENT`). Later
+  `tpl-java` parent for Maven/Gradle projects, `tpl-dev` otherwise, or `--parent` / `ISX_SANDBOX_PARENT`). Later
   runs reuse it; `--rebuild` refreshes it. Each run branches the template, pushes your checked-out commit into the
   instance, checks out your current branch there and starts the agent. On exit the instance's commits are fetched over
   the `isx://` remote and you choose to merge them into your branch, keep the instance or discard it. Uncommitted
-  changes in your working tree are not copied, as with the other launchers. There is no Antigravity launcher: isx has no tool for it.
-- `review-pr [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity>` – checks out a GitHub PR
-  with `gh` and starts the chosen launcher with a prompt to review the branch.
+  changes in your working tree are not copied, as with the other launchers. `-n` / `--non-interactive` (last, followed by
+  the prompt) runs the prompt unattended in the agent's headless mode (`claude -p`, `gemini -p`, `codex exec`, `bob run`,
+  `pi -p`) and merges the result back without asking (`SANDBOX_EXIT_ACTION=k` keeps the instance, `n` discards it). There
+  is no Antigravity launcher: isx has no tool for it. `enmaas-isx` is isx-only: there is no `enmaas-sandbox`.
+- `review-pr [--isx] [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity|enmaas>` – checks out a GitHub PR
+  with `gh` and starts the chosen launcher with a prompt to review the branch. `--isx` uses the `<agent>-isx` launcher
+  instead of `<agent>-sandbox`; `antigravity` can't be used with it and `enmaas` needs it.
   - `--batch <batch-id>` (letters, digits, `.`, `_`, `-`) tells the reviewer to record it as a `batch::` property in its
     Logseq log, so related reviews can be grouped.
   - `--non-interactive` runs the review unattended: the agent runs headless (`claude -p`, `gemini -p`, `codex exec`,
     `agy -p`, `bob run`) with no tty, so it can be scripted or run in parallel. Nothing is merged back (the session branch is
     discarded), and a PR branch that can't be fast-forwarded is an error instead of a delete prompt. Bob needs
     `BOB_API_KEY` for this.
+- `pr-review-fix [--isx] [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity|enmaas>` – like `review-pr`, but
+  starts the launcher with a prompt to use the `pr-review-fix` skill: review the PR and its reviewer comments, fix the valid
+  issues on the checked-out branch and log everything. Options behave as for `review-pr`.
 - `fix-issue <issue-number> <bob|gemini|claude|codex|antigravity>` – reads the GitHub issue title with `gh`, creates and checks out a
   branch named `<issue-number>_<short_words_from_title>`, and starts the chosen launcher with a prompt to fix the
   issue using the `fix-github` skill.
@@ -133,7 +140,7 @@ ones (gh, fzf, a running container runtime, systemd on Linux) only produce a war
 By default:
 
 - files are copied to `~/.local/share/llm-sandbox`
-- commands are symlinked into `~/.local/bin`: `review-pr`, `fix-issue`, `llm-sandbox` and `common-sandbox`
+- commands are symlinked into `~/.local/bin`: `review-pr`, `pr-review-fix`, `fix-issue`, `llm-sandbox` and `common-sandbox`
   always, and `bob-sandbox` / `claude-sandbox` / `gemini-sandbox` / `codex-sandbox` / `antigravity-sandbox` only for agents whose config directory exists
   (a link from an earlier install for an agent that is no longer found is removed)
 - `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex` and

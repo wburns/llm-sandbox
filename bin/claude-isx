@@ -5,5 +5,9 @@ set -euo pipefail
 ISX_AGENT_TOOL="claude"
 ISX_AGENT_SHORT="claude"
 ISX_AGENT_NAME="Claude Code"
+ISX_AGENT_HEADLESS="claude -p"
+ISX_AGENT_CONFIG_DIR=".claude"
+ISX_AGENT_CONTEXT_FILE="CLAUDE.md"
+ISX_AGENT_INTERACTIVE='claude %s'
 # shellcheck source=common-isx.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"

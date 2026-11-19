@@ -5,5 +5,9 @@ set -euo pipefail
 ISX_AGENT_TOOL="bob"
 ISX_AGENT_SHORT="bob"
 ISX_AGENT_NAME="Bob Shell"
+ISX_AGENT_HEADLESS="bob run --trust"
+ISX_AGENT_CONFIG_DIR=".bob"
+ISX_AGENT_CONTEXT_FILE=""
+ISX_AGENT_INTERACTIVE='BOB_INITIAL_PROMPT=%s bob-prompt bob chat --auto-approve --trust'
 # shellcheck source=common-isx.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"

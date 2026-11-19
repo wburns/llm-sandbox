@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 # common-isx.sh - Shared engine of the <agent>-isx launchers (bob-isx, claude-isx,
-# gemini-isx, codex-isx). Sourced by a launcher, which first sets:
+# gemini-isx, codex-isx, enmaas-isx). Sourced by a launcher, which first sets:
 #   ISX_AGENT_TOOL   the agent's isx tool, e.g. gemini-cli (also its default action)
 #   ISX_AGENT_SHORT  short name used in template and instance names, e.g. gemini
 #   ISX_AGENT_NAME   display name, e.g. "Gemini CLI"
+#   ISX_AGENT_HEADLESS  the agent's non-interactive command, which gets the prompt
+#                    as its last argument, e.g. "gemini -p"
+#   ISX_AGENT_INTERACTIVE  the agent's interactive command with an initial prompt, as a
+#                    printf format whose %s is the prompt, e.g. "gemini -i %s"
+#   ISX_AGENT_CONFIG_DIR  the agent's config directory in the home directory, e.g. .gemini
+#   ISX_AGENT_CONTEXT_FILE  the file in it that holds the agent's standing instructions
+#                    (compiled from rules/), e.g. GEMINI.md; empty if the agent reads
+#                    a rules/ directory instead
+#   ISX_AGENT_SKILLS_DIR  where the agent looks for skills (default: skills/ in its config dir)
 #
 # Like the <agent>-sandbox launchers, but the sandbox is an isx (incus-spawn) instance
 # instead of a podman container, so the agent gets a full Linux workstation.
@@ -11,23 +20,41 @@
 #   1. Each repository and agent gets its own isx template (isx-<repo>-<hash of the
 #      path>-<agent>), created on first use and reused afterwards. The template clones
 #      the repository from this checkout (a `host-source`), so no remote or credentials
-#      are needed. It inherits from tpl-java for Maven/Gradle projects, tpl-minimal otherwise.
+#      are needed. It inherits from tpl-java for Maven/Gradle projects, tpl-dev otherwise.
 #   2. A branch (instance) of the template is created, the commit you have checked
 #      out is pushed into it and your current branch is checked out there.
-#   3. The agent runs in the instance. When it exits, its commits are fetched and you
+#   3. The rules and skills shipped with llm-sandbox (plus your own in the agent's
+#      config directory) and logseq-tracker are copied into the instance.
+#   4. The agent runs in the instance. When it exits, its commits are fetched and you
 #      choose to merge them into your local branch, keep the instance or discard it.
+#      Logseq logs written by logseq-tracker are synced to your Logseq graph.
 #
-# Usage: <agent>-isx [--parent <template>] [--rebuild]
+# Usage: <agent>-isx [--parent <template>] [--rebuild] [-n <prompt...> | <prompt...>]
 #   --parent <template>  parent of the repository's template (default: auto-detected;
 #                        env ISX_SANDBOX_PARENT). Only used when the template is created
 #                        or rebuilt.
 #   --rebuild            rebuild the repository's template from the current repository
 #                        first, e.g. to refresh its pre-built state
+#   -n, --non-interactive <prompt...>
+#                        run the prompt unattended (the agent's headless mode, no tty, so
+#                        it can be scripted or run in parallel) and merge the result back
+#                        without asking. Must come last; everything after it is the prompt.
+#                        SANDBOX_EXIT_ACTION=k keeps the instance instead, =n discards it.
+#   <prompt...>          start the interactive agent with this initial prompt. Must come
+#                        last; everything from the first non-option word is the prompt.
+#
+# review-pr --isx sets SANDBOX_RESTORE_REF (the ref to switch the repository back to once
+# the instance has the code) and SANDBOX_LOCK_FD (a lock to release at the same point).
 set -euo pipefail
+
+# shellcheck source=common-sandbox.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-sandbox.sh"  # rules, skills and Logseq helpers
 
 CONFIG_DIR="$HOME/.config/incus-spawn"
 PARENT="${ISX_SANDBOX_PARENT:-}"
 REBUILD=false
+NON_INTERACTIVE=false
+PROMPT=""
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -35,8 +62,12 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --parent)  [ "$#" -ge 2 ] || die "--parent needs a template name"; PARENT="$2"; shift 2 ;;
         --rebuild) REBUILD=true; shift ;;
+        -n|--non-interactive)
+            [ "$#" -ge 2 ] || die "$1 needs a prompt, e.g. $(basename "$0") $1 \"fix the failing test\""
+            NON_INTERACTIVE=true; PROMPT="${*:2}"; break ;;
         -h|--help) sed -n '2,/^set -/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
-        *)         die "unknown option: $1 (see --help)" ;;
+        -*)        die "unknown option: $1 (see --help)" ;;
+        *)         PROMPT="$*"; break ;;
     esac
 done
 
@@ -72,7 +103,7 @@ fi
 TEMPLATE="isx-$(sanitize "$REPO_NAME" 24)-$REPO_HASH-$ISX_AGENT_SHORT"
 
 if [ -z "$PARENT" ]; then
-    PARENT=tpl-minimal
+    PARENT=tpl-dev
     for f in pom.xml mvnw build.gradle build.gradle.kts settings.gradle settings.gradle.kts gradlew; do
         [ -e "$REPO_DIR/$f" ] && { PARENT=tpl-java; break; }
     done
@@ -82,8 +113,11 @@ fi
 DEFINITION="name: $TEMPLATE
 description: $(yaml_str "$ISX_AGENT_NAME sandbox for $REPO_DIR")
 parent: $PARENT
+packages:
+  - python3
 tools:
   - sshd
+  - gh
   - $ISX_AGENT_TOOL
 repos:
   - host-source: $(yaml_str "$REPO_DIR")
@@ -114,11 +148,12 @@ else
 fi
 
 # --- 3. A branch of it, on the user's branch ---
-INSTANCE="$ISX_AGENT_SHORT-$(sanitize "$REPO_NAME" 16)-$(sanitize "$BRANCH" 16)-$(date +%m%d%H%M%S)"
+INSTANCE="$ISX_AGENT_SHORT-$(sanitize "$REPO_NAME" 14)-$(sanitize "$BRANCH" 14)-$(date +%m%d%H%M%S)-$$"
 SESSION_REF="refs/remotes/$INSTANCE/$BRANCH"
+SESSION_LOG_DIR="$LOGSEQ_LOG_DIR/$INSTANCE"
 REMOTE_ADDED=false
 
-_ssh() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$INSTANCE" "$@"; }
+_ssh() { ssh -n -o BatchMode=yes -o ConnectTimeout=10 "$INSTANCE" "$@"; }
 
 # _merge_back - merges the instance's branch into $BRANCH of the main repository,
 # which may have moved to another branch meanwhile: switch to $BRANCH (only if there
@@ -162,6 +197,13 @@ _cleanup() {
         echo "⚠️ Could not commit the uncommitted changes in the instance (is it still running?)."
         keep=true
     fi
+
+    # Logseq run logs, whatever happens to the instance (a discarded review still has its log)
+    mkdir -p "$SESSION_LOG_DIR"
+    _ssh "cd ~/.local/share/logseq-tracker 2>/dev/null && tar -c run_*.md 2>/dev/null" |
+        tar -x -C "$SESSION_LOG_DIR" 2>/dev/null
+    _sync_logseq_logs
+
     if ! git -C "$REPO_DIR" fetch -q "$INSTANCE"; then
         echo "⚠️ Could not fetch from the instance."
         keep=true
@@ -180,7 +222,9 @@ _cleanup() {
             git -C "$REPO_DIR" log --oneline "$INITIAL_COMMIT..$session_commit"
             echo ""
             action=k
-            if [ -r /dev/tty ]; then
+            if [ "$NON_INTERACTIVE" = true ]; then
+                action="${SANDBOX_EXIT_ACTION:-y}"
+            elif [ -r /dev/tty ]; then
                 read -r -p "👉 Merge changes back into '$BRANCH'? [Y: merge (default) / k: keep instance / n: discard]: " action </dev/tty
             fi
             case "$action" in
@@ -216,6 +260,9 @@ echo "🌿 Creating instance $INSTANCE from $TEMPLATE..."
 isx branch "$INSTANCE" --from "$TEMPLATE" --format=plain >/dev/null
 trap _cleanup EXIT
 trap 'exit 130' INT TERM
+# isx hands an instance its credential proofs when it prepares it (as isx run and
+# isx shell do), which a headless run through ssh would otherwise skip
+isx start "$INSTANCE"
 
 # isx adds a remote named after the instance to the checkout the template was cloned from
 if ! git -C "$REPO_DIR" remote get-url "$INSTANCE" >/dev/null 2>&1; then
@@ -234,7 +281,62 @@ for key in user.name user.email; do
     value="$(git -C "$REPO_DIR" config "$key" || true)"
     [ -z "$value" ] || IDENTITY+="git config $key >/dev/null || git config $key $(printf '%q' "$value"); "
 done
-_ssh "cd $INSTANCE_REPO && $IDENTITY git checkout -q -B $(printf '%q' "$BRANCH") isx-session && git branch -q -D isx-session"
+# The instance has no remotes. Give it origin and its branches (so origin/main exists and
+# the branch tracks its upstream), which is what gh needs to find the branch's pull request.
+ORIGIN_SETUP=""
+origin_url="$(git -C "$REPO_DIR" config remote.origin.url || true)"
+if [ -n "$origin_url" ]; then
+    git -C "$REPO_DIR" push -q --force "$INSTANCE" 'refs/remotes/origin/*:refs/remotes/origin/*' ||
+        echo "⚠️ Could not copy the origin/* branches to the instance."
+    ORIGIN_SETUP=" && git remote add origin $(printf '%q' "$origin_url")"
+    upstream_merge="$(git -C "$REPO_DIR" config "branch.$BRANCH.merge" || true)"
+    if [ "$(git -C "$REPO_DIR" config "branch.$BRANCH.remote" || true)" = origin ] && [ -n "$upstream_merge" ]; then
+        ORIGIN_SETUP+=" && git config branch.$(printf '%q' "$BRANCH").remote origin"
+        ORIGIN_SETUP+=" && git config branch.$(printf '%q' "$BRANCH").merge $(printf '%q' "$upstream_merge")"
+    fi
+fi
+_ssh "cd $INSTANCE_REPO && $IDENTITY git checkout -q -B $(printf '%q' "$BRANCH") isx-session && git branch -q -D isx-session$ORIGIN_SETUP"
 
-# --- 4. The agent (the template's default action), until the user quits ---
-isx run "$INSTANCE" || true
+# The instance has what it needs from the checkout, so a caller (review-pr) that
+# switched it to another branch can have it back, and release its lock
+if [ -n "${SANDBOX_RESTORE_REF:-}" ]; then
+    git -C "$REPO_DIR" checkout -q "$SANDBOX_RESTORE_REF" ||
+        echo "⚠️ Could not switch back to '$SANDBOX_RESTORE_REF'; '$REPO_DIR' remains on '$BRANCH'." >&2
+fi
+_release_setup_lock
+
+# --- 4. Rules, skills and logseq-tracker ---
+# Laid out as in the home directory and copied over in one go. The shipped ones go in
+# first, the host's own (if any) are layered on top, as in the -sandbox launchers.
+echo "📜 Copying rules and skills to the instance..."
+STAGE_DIR="$(mktemp -d)"
+SKILLS_DIR="${ISX_AGENT_SKILLS_DIR:-$ISX_AGENT_CONFIG_DIR/skills}"
+seed_shipped skills "$STAGE_DIR/$SKILLS_DIR"
+seed_from_host "$HOME/$(dirname "$SKILLS_DIR")" "$STAGE_DIR/$(dirname "$SKILLS_DIR")" "$(basename "$SKILLS_DIR")"
+if [ -n "$ISX_AGENT_CONTEXT_FILE" ]; then
+    mkdir -p "$STAGE_DIR/$ISX_AGENT_CONFIG_DIR"
+    compile_rules "$STAGE_DIR/$ISX_AGENT_CONFIG_DIR/$ISX_AGENT_CONTEXT_FILE" \
+        "$SHIPPED_RULES_DIR" "$HOME/$ISX_AGENT_CONFIG_DIR/rules"
+else
+    seed_shipped rules "$STAGE_DIR/$ISX_AGENT_CONFIG_DIR/rules"
+    seed_from_host "$HOME/$ISX_AGENT_CONFIG_DIR" "$STAGE_DIR/$ISX_AGENT_CONFIG_DIR" rules
+fi
+mkdir -p "$STAGE_DIR/.local/bin"
+cp -L "$_COMMON_SANDBOX_DIR/../share/logseq-tracker" "$_COMMON_SANDBOX_DIR/../share/bob-prompt" "$STAGE_DIR/.local/bin/"
+tar -C "$STAGE_DIR" -ch . | ssh -o BatchMode=yes "$INSTANCE" 'tar -x -C ~'
+rm -rf "$STAGE_DIR"
+
+# --- 5. The agent until the user quits (its default action), or the prompt is done ---
+status=0
+if [ "$NON_INTERACTIVE" = true ]; then
+    # a login shell, which has the environment isx sets up for the agent
+    _ssh "bash -lc $(printf '%q' "cd $INSTANCE_REPO && $ISX_AGENT_HEADLESS $(printf '%q' "$PROMPT")")" || status=$?
+elif [ -n "$PROMPT" ]; then
+    # isx run takes no prompt, so start the agent in the instance's own login shell
+    # shellcheck disable=SC2059  # the format is the launcher's
+    printf -v agent_cmd "$ISX_AGENT_INTERACTIVE" "$(printf '%q' "$PROMPT")"
+    ssh -t -o BatchMode=yes "$INSTANCE" "bash -lc $(printf '%q' "cd $INSTANCE_REPO && $agent_cmd")" || true
+else
+    isx run "$INSTANCE" || true
+fi
+[ "$status" -eq 0 ] || exit "$status"

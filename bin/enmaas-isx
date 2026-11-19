@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034  # read by common-isx.sh
+set -euo pipefail
+
+ISX_AGENT_TOOL="enmaas"
+ISX_AGENT_SHORT="enmaas"
+ISX_AGENT_NAME="EnMaas CLI"
+ISX_AGENT_HEADLESS="pi -p"
+ISX_AGENT_CONFIG_DIR=".pi"
+ISX_AGENT_SKILLS_DIR=".agents/skills"
+ISX_AGENT_CONTEXT_FILE="AGENTS.md"
+ISX_AGENT_INTERACTIVE='pi %s'
+# shellcheck source=common-isx.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"

@@ -5,5 +5,9 @@ set -euo pipefail
 ISX_AGENT_TOOL="gemini-cli"
 ISX_AGENT_SHORT="gemini"
 ISX_AGENT_NAME="Gemini CLI"
+ISX_AGENT_HEADLESS="gemini -p"
+ISX_AGENT_CONFIG_DIR=".gemini"
+ISX_AGENT_CONTEXT_FILE="GEMINI.md"
+ISX_AGENT_INTERACTIVE='gemini -i %s'
 # shellcheck source=common-isx.sh
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-isx.sh"
