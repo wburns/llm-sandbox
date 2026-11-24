@@ -102,7 +102,7 @@ mcp/        Go source, pinned SDK dependencies, and tests for the MCP executable
 rules/      default agent rules, installed for each agent found on the host
 skills/     default agent skills, installed for each agent found on the host
 share/      helpers (claude-setup, bob-prompt, logseq-tracker) and the build-mcp compiler helper
-systemd/    service unit template
+systemd/    user service unit templates
 justfile    image build / startup recipes
 install.sh  installer
 ```
@@ -133,10 +133,10 @@ VM's network, not the Mac's.
 ## Install
 
 ```bash
-./install.sh              # install files, symlinks and the systemd user service
-./install.sh --no-service # skip the systemd service
+./install.sh              # install files, symlinks and systemd user services; start MCP
+./install.sh --no-service # skip installing/enabling services (leave existing services unchanged)
 ./install.sh --no-agent-config # don't copy rules/skills into ~/.bob, ~/.claude, ~/.gemini, ~/.codex, ~/.gemini/antigravity-cli
-./install.sh --no-mcp          # skip building and linking the optional MCP server
+./install.sh --no-mcp          # skip MCP; stop and remove any previously installed MCP service
 ./install.sh --uninstall  # remove everything the installer created
 ```
 
@@ -154,7 +154,9 @@ By default:
 - `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex` and
   `~/.gemini/antigravity-cli` already exist (under `rules/` and `skills/`); the installer lists which agents it found and
   skips the rest. (Antigravity only reads the `skills/` there; its rules come from `~/.gemini/rules`, like Gemini's.)
-- the unit is written to `~/.config/systemd/user/llm-sandbox-update.service`
+- units are written to `~/.config/systemd/user/`: `llm-sandbox-update.service` for image updates and
+  `llm-sandbox-mcp.service` for the HTTP endpoint. The MCP service is enabled and started immediately;
+  reinstalling restarts it with the new binary. Both services are skipped when no systemd user session is available.
 
 Override with `INSTALL_DIR`, `BIN_DIR`, `UNIT_DIR`, `BOB_DIR`, `CLAUDE_DIR`, `GEMINI_DIR`, `CODEX_DIR` and `ANTIGRAVITY_DIR`.
 
@@ -166,7 +168,7 @@ systemctl --user start llm-sandbox-update.service
 just --justfile ~/.local/share/llm-sandbox/justfile update-agent-sandbox
 ```
 
-To start the service even when you are not logged in, run `loginctl enable-linger $USER`.
+To start the services at boot and keep them running when you are not logged in, run `loginctl enable-linger "$USER"`.
 
 ## Usage
 
@@ -218,13 +220,37 @@ At runtime the server needs no Go installation, Python, uv, or separately instal
 packages on startup. It runs as your user on the host that has your Git checkouts, authenticated `gh`, and configured
 sandbox/isx launchers. The existing agent launchers continue to use their containers or isx instances.
 
-To serve clients on another machine on your LAN, start it on the host with your checkouts and launchers:
+On Linux with a systemd user session, `./install.sh` installs and starts `llm-sandbox-mcp.service`, listening on
+`0.0.0.0:8080`. Port **8080** is the default for this project; MCP does not require a particular port.
+Manage it with:
+
+```bash
+systemctl --user status llm-sandbox-mcp.service
+systemctl --user restart llm-sandbox-mcp.service
+systemctl --user stop llm-sandbox-mcp.service
+journalctl --user -u llm-sandbox-mcp.service -f
+```
+
+To change the service's address/port or set credentials, create `~/.config/llm-sandbox/mcp.env`
+(or `$XDG_CONFIG_HOME/llm-sandbox/mcp.env` if set) with the settings you need:
+
+```ini
+LLM_SANDBOX_MCP_LISTEN=0.0.0.0:8080
+LLM_SANDBOX_MCP_TOKEN=replace-with-your-token
+# BOB_API_KEY=...
+```
+
+Create its parent directory if needed, restrict the file with `chmod 600`, then run
+`systemctl --user restart llm-sandbox-mcp.service`. Reinstalling preserves this file. The listen variable configures
+the service; manual launches use `--listen`. Jobs continue when the service stops or restarts.
+
+On macOS, or when installed with `--no-service`, start it manually on the host with your checkouts and launchers:
 
 ```bash
 llm-sandbox-mcp --listen 0.0.0.0:8080
 ```
 
-Keep that process running and configure the remote MCP client with the Streamable HTTP URL
+With the service or manual process running, configure the remote MCP client with the Streamable HTTP URL
 `http://SERVER_LAN_IP:8080/mcp`, replacing `SERVER_LAN_IP` with the server machine's address. For clients using
 `mcpServers` JSON configuration:
 

@@ -1,0 +1,17 @@
+[Unit]
+Description=LLM sandbox MCP server (Streamable HTTP)
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+Environment="PATH=@BIN_DIR@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment=LLM_SANDBOX_MCP_LISTEN=0.0.0.0:8080
+EnvironmentFile=-@CONFIG_DIR@/mcp.env
+ExecStart="@INSTALL_DIR@/libexec/llm-sandbox-mcp" --listen ${LLM_SANDBOX_MCP_LISTEN}
+Restart=on-failure
+RestartSec=5
+# Jobs are detached workers and must survive an MCP server restart or stop.
+KillMode=process
+
+[Install]
+WantedBy=default.target

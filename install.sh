@@ -18,6 +18,7 @@
 #     antigravity-sandbox compile the rules into CLAUDE.md / GEMINI.md when they start.
 #   - installs and enables a systemd *user* service that prunes sandbox caches
 #     (via common-sandbox) and rebuilds the container images at login/startup
+#   - installs, enables and starts the MCP HTTP user service on port 8080
 #
 # Usage: ./install.sh [--uninstall] [--no-service] [--no-agent-config] [--no-mcp]
 #
@@ -42,6 +43,8 @@ GEMINI_DIR="${GEMINI_DIR:-$HOME/.gemini}"
 CODEX_DIR="${CODEX_DIR:-$HOME/.codex}"
 ANTIGRAVITY_DIR="${ANTIGRAVITY_DIR:-$HOME/.gemini/antigravity-cli}"
 SERVICE_NAME="llm-sandbox-update.service"
+MCP_SERVICE_NAME="llm-sandbox-mcp.service"
+MCP_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/llm-sandbox"
 
 # command name -> script in bin/
 LINKS=(
@@ -135,8 +138,9 @@ uninstall() {
     echo "Uninstalling llm-sandbox..."
     if have_systemd_user; then
         systemctl --user disable --now "$SERVICE_NAME" 2>/dev/null || true
+        systemctl --user disable --now "$MCP_SERVICE_NAME" 2>/dev/null || true
     fi
-    rm -f "$UNIT_DIR/$SERVICE_NAME"
+    rm -f "$UNIT_DIR/$SERVICE_NAME" "$UNIT_DIR/$MCP_SERVICE_NAME"
     have_systemd_user && systemctl --user daemon-reload || true
 
     local entry
@@ -211,6 +215,13 @@ install() {
 
     # --- 3. Files ---
     section "Files"
+    if [ "$INSTALL_MCP" = false ] && [ -f "$UNIT_DIR/$MCP_SERVICE_NAME" ]; then
+        if have_systemd_user; then
+            systemctl --user disable --now "$MCP_SERVICE_NAME"
+        fi
+        rm -f "$UNIT_DIR/$MCP_SERVICE_NAME"
+        have_systemd_user && systemctl --user daemon-reload || true
+    fi
     mkdir -p "$INSTALL_DIR" "$BIN_DIR"
     rm -rf "${INSTALL_DIR:?}/bin" "${INSTALL_DIR:?}/backend" "${INSTALL_DIR:?}/images" "${INSTALL_DIR:?}/share" \
            "${INSTALL_DIR:?}/rules" "${INSTALL_DIR:?}/skills"
@@ -218,7 +229,9 @@ install() {
     cp "$REPO_DIR/justfile" "$INSTALL_DIR/justfile"
     mkdir -p "$INSTALL_DIR/libexec"
     if [ "$INSTALL_MCP" = true ]; then
-        cp "$MCP_BUILD_DIR/llm-sandbox-mcp" "$INSTALL_DIR/libexec/llm-sandbox-mcp"
+        # Replace the inode so upgrades also work while the service is running.
+        cp "$MCP_BUILD_DIR/llm-sandbox-mcp" "$INSTALL_DIR/libexec/.llm-sandbox-mcp.new"
+        mv -f "$INSTALL_DIR/libexec/.llm-sandbox-mcp.new" "$INSTALL_DIR/libexec/llm-sandbox-mcp"
     else
         rm -f "$INSTALL_DIR/libexec/llm-sandbox-mcp"
     fi
@@ -309,6 +322,30 @@ install() {
         systemctl --user enable --quiet "$SERVICE_NAME"
         service_enabled=true
         item "$OK" "systemd service" "enabled ($(tilde "$UNIT_DIR/$SERVICE_NAME"))"
+    fi
+
+    section "MCP service"
+    if [ "$INSTALL_SERVICE" = false ]; then
+        item "$SKIP" "MCP service" "skipped (--no-service)"
+    elif [ "$INSTALL_MCP" = false ]; then
+        item "$SKIP" "MCP service" "skipped (--no-mcp)"
+    elif ! have_systemd_user; then
+        item "$SKIP" "MCP service" "skipped (no systemd user session)"
+    else
+        mkdir -p "$UNIT_DIR"
+        # Escape sed replacement characters in user-configurable paths.
+        local mcp_install_dir mcp_bin_dir mcp_config_dir
+        mcp_install_dir="$(printf '%s' "$INSTALL_DIR" | sed 's/[\\&|]/\\&/g')"
+        mcp_bin_dir="$(printf '%s' "$BIN_DIR" | sed 's/[\\&|]/\\&/g')"
+        mcp_config_dir="$(printf '%s' "$MCP_CONFIG_DIR" | sed 's/[\\&|]/\\&/g')"
+        sed -e "s|@INSTALL_DIR@|$mcp_install_dir|g" \
+            -e "s|@BIN_DIR@|$mcp_bin_dir|g" \
+            -e "s|@CONFIG_DIR@|$mcp_config_dir|g" \
+            "$REPO_DIR/systemd/$MCP_SERVICE_NAME.in" > "$UNIT_DIR/$MCP_SERVICE_NAME"
+        systemctl --user daemon-reload
+        systemctl --user enable --quiet "$MCP_SERVICE_NAME"
+        systemctl --user restart "$MCP_SERVICE_NAME"
+        item "$OK" "MCP service" "enabled and started ($(tilde "$UNIT_DIR/$MCP_SERVICE_NAME")); default port 8080"
     fi
 
     # --- Summary ---

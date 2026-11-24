@@ -25,7 +25,7 @@ class InstallTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.source = self.root / "source"
         self.source.mkdir()
-        for name in ["bin", "backend", "images", "share", "rules", "skills"]:
+        for name in ["bin", "backend", "images", "share", "rules", "skills", "systemd"]:
             shutil.copytree(ROOT / name, self.source / name)
         for name in ["install.sh", "justfile"]:
             shutil.copy(ROOT / name, self.source / name)
@@ -35,13 +35,106 @@ class InstallTests(unittest.TestCase):
         self.install = self.root / "installed"
         self.links = self.root / "links"
         self.env = {**os.environ, "INSTALL_DIR": str(self.install), "BIN_DIR": str(self.links),
-                    "UNIT_DIR": str(self.root / "units"), "LLM_SANDBOX_MCP_BINARY": str(BINARY)}
+                    "UNIT_DIR": str(self.root / "units"), "XDG_CONFIG_HOME": str(self.root / "config"),
+                    "LLM_SANDBOX_MCP_BINARY": str(BINARY)}
         for variable in ["BOB_DIR", "CLAUDE_DIR", "GEMINI_DIR", "CODEX_DIR", "ANTIGRAVITY_DIR"]:
             self.env[variable] = str(self.root / "missing-agent")
 
-    def run_install(self, *arguments, check=True):
-        return subprocess.run(["bash", str(self.source / "install.sh"), "--no-service", "--no-agent-config", *arguments],
+    def run_install(self, *arguments, check=True, services=False):
+        options = [] if services else ["--no-service"]
+        return subprocess.run(["bash", str(self.source / "install.sh"), *options, "--no-agent-config", *arguments],
                               env=self.env, capture_output=True, text=True, check=check)
+
+    def stub_systemd(self):
+        stubs = self.root / "stubs"
+        stubs.mkdir()
+        self.systemctl_log = self.root / "systemctl.log"
+        self.env.update({"PATH": str(stubs) + os.pathsep + self.env["PATH"],
+                         "SYSTEMCTL_LOG": str(self.systemctl_log)})
+        for name, body in {
+            "systemctl": 'printf "%s\\n" "$*" >> "$SYSTEMCTL_LOG"\n'
+                         'if [ "$2" = show-environment ]; then exit "${SYSTEMD_UNAVAILABLE:-0}"; fi\n',
+            "just": "exit 0\n",
+        }.items():
+            path = stubs / name
+            path.write_text("#!/usr/bin/env bash\n" + body)
+            path.chmod(0o755)
+
+    def test_mcp_service_install_and_upgrade(self):
+        self.stub_systemd()
+        # Spaces and sed metacharacters in configured paths must survive rendering.
+        self.install = self.root / "installed & tools"
+        self.env["INSTALL_DIR"] = str(self.install)
+        self.run_install(services=True)
+        unit = (self.root / "units/llm-sandbox-mcp.service").read_text()
+        self.assertIn(f'ExecStart="{self.install}/libexec/llm-sandbox-mcp" --listen ${{LLM_SANDBOX_MCP_LISTEN}}', unit)
+        self.assertIn('Environment=LLM_SANDBOX_MCP_LISTEN=0.0.0.0:8080', unit)
+        self.assertIn(f'EnvironmentFile=-{self.root}/config/llm-sandbox/mcp.env', unit)
+        self.assertIn('KillMode=process', unit)
+        self.assertNotIn('@INSTALL_DIR@', unit)
+        if shutil.which("systemd-analyze"):
+            verified = subprocess.run(["systemd-analyze", "verify", str(self.root / "units/llm-sandbox-mcp.service")],
+                                      capture_output=True, text=True)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertNotIn("ignoring", verified.stderr.lower())
+        calls = self.systemctl_log.read_text()
+        self.assertIn('--user enable --quiet llm-sandbox-mcp.service', calls)
+        self.assertIn('--user restart llm-sandbox-mcp.service', calls)
+        config = self.root / "config/llm-sandbox/mcp.env"
+        config.parent.mkdir(parents=True)
+        config.write_text('LLM_SANDBOX_MCP_LISTEN=0.0.0.0:9000\nLLM_SANDBOX_MCP_TOKEN=keep-me\n')
+        # The installed executable may still be running when re-installing.
+        process = subprocess.Popen([str(self.links / "llm-sandbox-mcp")], stdin=subprocess.PIPE,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.run_install(services=True)
+            self.assertIsNone(process.poll())
+        finally:
+            process.stdin.close()
+            process.wait(timeout=5)
+        self.assertIn('LLM_SANDBOX_MCP_TOKEN=keep-me', config.read_text())
+
+    def test_mcp_service_skip_and_remove(self):
+        self.stub_systemd()
+        self.run_install()
+        unit = self.root / "units/llm-sandbox-mcp.service"
+        self.assertFalse(unit.exists())
+        self.run_install(services=True)
+        self.systemctl_log.write_text("")
+        self.run_install()
+        self.assertTrue(unit.exists())
+        self.assertNotIn('restart', self.systemctl_log.read_text())
+        self.run_install("--no-mcp", services=True)
+        self.assertFalse(unit.exists())
+        self.assertFalse((self.links / "llm-sandbox-mcp").exists())
+        self.assertIn('--user disable --now llm-sandbox-mcp.service', self.systemctl_log.read_text())
+
+    def test_mcp_service_without_systemd(self):
+        self.stub_systemd()
+        self.env["SYSTEMD_UNAVAILABLE"] = "1"
+        result = self.run_install(services=True)
+        self.assertIn('no systemd user session', result.stdout)
+        self.assertFalse((self.root / "units/llm-sandbox-mcp.service").exists())
+        self.assertTrue((self.links / "llm-sandbox-mcp").exists())
+
+    def test_mcp_service_uninstall(self):
+        self.stub_systemd()
+        self.run_install(services=True)
+        self.run_install("--uninstall", services=True)
+        for service in ["llm-sandbox-mcp.service", "llm-sandbox-update.service"]:
+            self.assertFalse((self.root / "units" / service).exists())
+            self.assertIn('--user disable --now ' + service, self.systemctl_log.read_text())
+
+    def test_failed_build_preserves_service(self):
+        self.stub_systemd()
+        self.run_install(services=True)
+        unit = self.root / "units/llm-sandbox-mcp.service"
+        previous = unit.read_text()
+        self.systemctl_log.write_text("")
+        self.env["LLM_SANDBOX_MCP_BINARY"] = str(self.root / "does-not-exist")
+        self.assertNotEqual(self.run_install(services=True, check=False).returncode, 0)
+        self.assertEqual(unit.read_text(), previous)
+        self.assertEqual(self.systemctl_log.read_text(), "")
 
     def test_install_compiled_binary_then_skip_mcp(self):
         self.run_install()
