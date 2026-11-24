@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build a standalone MCP executable. Dependencies and build caches are temporary.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUTPUT="${1:-$ROOT/build/llm-sandbox-mcp}"
+mkdir -p "$(dirname "$OUTPUT")"
+OUTPUT="$(cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+
+case "$(uname -s)" in
+    Linux)  TARGET_OS=linux ;;
+    Darwin) TARGET_OS=darwin ;;
+    *) echo "MCP build supports Linux and macOS." >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+    x86_64|amd64)  TARGET_ARCH=amd64 ;;
+    aarch64|arm64) TARGET_ARCH=arm64 ;;
+    *) echo "MCP build supports amd64 and arm64." >&2; exit 1 ;;
+esac
+
+have_build_go() {
+    local version
+    command -v go >/dev/null 2>&1 || return 1
+    version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null)" || return 1
+    [[ "$version" =~ go1\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 25 ))
+}
+
+if [ -n "${LLM_SANDBOX_MCP_BINARY:-}" ]; then
+    cp "$LLM_SANDBOX_MCP_BINARY" "$BUILD_DIR/llm-sandbox-mcp"
+elif have_build_go; then
+    echo "Building MCP server with Go (temporary build caches)..." >&2
+    (
+        cd "$ROOT/mcp"
+        CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" \
+            GOTOOLCHAIN=local GOCACHE="$BUILD_DIR/cache" GOMODCACHE="$BUILD_DIR/modules" \
+            go build -mod=readonly -buildvcs=false -trimpath -ldflags='-s -w' -o "$BUILD_DIR/llm-sandbox-mcp" .
+    )
+else
+    # A compiler is needed only during installation. Keep it in a disposable container.
+    source "$ROOT/backend/selector.sh"
+    select_backend
+    echo "Building MCP server in a disposable $SANDBOX_BACKEND container..." >&2
+    OPTIONS=()
+    [ "$SANDBOX_BACKEND" != podman ] || OPTIONS+=(--userns=keep-id)
+    adapt_run_options --rm "${OPTIONS[@]}" --user "$(id -u):$(id -g)" \
+        -e CGO_ENABLED=0 -e GOOS="$TARGET_OS" -e GOARCH="$TARGET_ARCH" \
+        -e GOTOOLCHAIN=local -e GOCACHE=/tmp/go-cache -e GOMODCACHE=/tmp/go-modules \
+        -v "$ROOT/mcp:/src:ro,z" -v "$BUILD_DIR:/out:rw,z" -w /src \
+        docker.io/library/golang:1.25 \
+        go build -mod=readonly -buildvcs=false -trimpath -ldflags='-s -w' -o /out/llm-sandbox-mcp .
+    backend_cli run "${ADAPTED_RUN_OPTIONS[@]}"
+fi
+
+chmod +x "$BUILD_DIR/llm-sandbox-mcp"
+"$BUILD_DIR/llm-sandbox-mcp" --version >&2
+cp "$BUILD_DIR/llm-sandbox-mcp" "$OUTPUT"

@@ -6,7 +6,7 @@
 #   - copies bin/, backend/, images/, share/, rules/, skills/ and the justfile to
 #     $INSTALL_DIR. The launchers seed every sandbox session with the rules/ and
 #     skills/ found there; the agent config directories below are layered on top.
-#   - symlinks the commands into $BIN_DIR: review-pr, pr-review-fix, fix-issue, llm-sandbox and
+#   - symlinks the commands into $BIN_DIR: review-pr, pr-review-fix, rebuild-pr, llm-sandbox-mcp, fix-issue, llm-sandbox and
 #     common-sandbox and the isx launchers (bob-isx, claude-isx, gemini-isx, codex-isx, enmaas-isx) always, and bob-sandbox, claude-sandbox, gemini-sandbox, codex-sandbox,
 #     antigravity-sandbox only for agents whose config directory ($BOB_DIR, $CLAUDE_DIR,
 #     $GEMINI_DIR, $CODEX_DIR, $ANTIGRAVITY_DIR) exists
@@ -19,7 +19,7 @@
 #   - installs and enables a systemd *user* service that prunes sandbox caches
 #     (via common-sandbox) and rebuilds the container images at login/startup
 #
-# Usage: ./install.sh [--uninstall] [--no-service] [--no-agent-config]
+# Usage: ./install.sh [--uninstall] [--no-service] [--no-agent-config] [--no-mcp]
 #
 # Overridable environment variables:
 #   INSTALL_DIR  default: ${XDG_DATA_HOME:-$HOME/.local/share}/llm-sandbox
@@ -52,6 +52,8 @@ LINKS=(
     "antigravity-sandbox:antigravity-sandbox"
     "review-pr:review-pr"
     "pr-review-fix:pr-review-fix"
+    "rebuild-pr:rebuild-pr.sh"
+    "llm-sandbox-mcp:../libexec/llm-sandbox-mcp"
     "fix-issue:fix-issue"
     "bob-isx:bob-isx"
     "claude-isx:claude-isx"
@@ -77,11 +79,13 @@ AGENTS=(
 UNINSTALL=false
 INSTALL_SERVICE=true
 INSTALL_AGENT_CONFIG=true
+INSTALL_MCP=true
 for arg in "$@"; do
     case "$arg" in
         --uninstall)       UNINSTALL=true ;;
         --no-service)      INSTALL_SERVICE=false ;;
         --no-agent-config) INSTALL_AGENT_CONFIG=false ;;
+        --no-mcp)          INSTALL_MCP=false ;;
         -h|--help)
             sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
@@ -178,6 +182,15 @@ install() {
     if ! LLM_SANDBOX_INSTALLER=1 "$BASH" "$REPO_DIR/deps/$os.sh"; then
         exit 1
     fi
+    # Build before modifying an existing installation. No compiler is needed at runtime.
+    MCP_BUILD_DIR="$(mktemp -d)"
+    trap 'rm -rf "$MCP_BUILD_DIR"' EXIT
+    if [ "$INSTALL_MCP" = true ]; then
+        if ! "$BASH" "$REPO_DIR/share/build-mcp" "$MCP_BUILD_DIR/llm-sandbox-mcp"; then
+            echo "MCP build failed. Install Go 1.25+, start podman/docker, or use --no-mcp." >&2
+            exit 1
+        fi
+    fi
 
     # --- 2. Which agents are set up on this host (decides which launchers are
     # linked, where rules/skills go, and which images the justfile builds) ---
@@ -203,6 +216,12 @@ install() {
            "${INSTALL_DIR:?}/rules" "${INSTALL_DIR:?}/skills"
     cp -R "$REPO_DIR/bin" "$REPO_DIR/backend" "$REPO_DIR/images" "$REPO_DIR/share" "$REPO_DIR/rules" "$REPO_DIR/skills" "$INSTALL_DIR/"
     cp "$REPO_DIR/justfile" "$INSTALL_DIR/justfile"
+    mkdir -p "$INSTALL_DIR/libexec"
+    if [ "$INSTALL_MCP" = true ]; then
+        cp "$MCP_BUILD_DIR/llm-sandbox-mcp" "$INSTALL_DIR/libexec/llm-sandbox-mcp"
+    else
+        rm -f "$INSTALL_DIR/libexec/llm-sandbox-mcp"
+    fi
     chmod +x "$INSTALL_DIR"/bin/* "$INSTALL_DIR"/share/claude-setup "$INSTALL_DIR"/share/bob-prompt "$INSTALL_DIR"/share/logseq-tracker
     item "$OK" "installed to" "$(tilde "$INSTALL_DIR")"
 
@@ -214,6 +233,13 @@ install() {
     local entry name link found launchers=()
     for entry in "${LINKS[@]}"; do
         name="${entry%%:*}" link="$BIN_DIR/${entry%%:*}"
+        if [ "$name" = llm-sandbox-mcp ] && [ "$INSTALL_MCP" = false ]; then
+            item "$SKIP" "$name" "skipped (--no-mcp)"
+            if [ -L "$link" ] && [[ "$(readlink "$link")" == "$INSTALL_DIR"/* ]]; then
+                rm -f "$link"
+            fi
+            continue
+        fi
         for agent in "${AGENTS[@]}"; do
             [ "$name" = "${agent%%:*}-sandbox" ] || continue
             found=false

@@ -160,12 +160,11 @@ if [[ -n "$BATCH_ID" ]]; then
 fi
 echo "Executing: $EXECUTABLE \"$PROMPT\""
 if [[ "$NON_INTERACTIVE" == true && "$ISX" == true ]]; then
-    # Headless run in an isx instance (the launcher's -n); likewise discarded, not merged
-    SANDBOX_EXIT_ACTION=n SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" -n "$PROMPT"
+    # Preserve fixes by merging them into the local PR branch on exit.
+    SANDBOX_EXIT_ACTION=y SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" -n "$PROMPT"
 elif [[ "$NON_INTERACTIVE" == true ]]; then
-    # Headless run, no tty, no merge-back prompt; the session branch is discarded, not merged
-    # into the PR branch (see SANDBOX_NON_INTERACTIVE / SANDBOX_EXIT_ACTION in common-sandbox.sh)
-    SANDBOX_NON_INTERACTIVE=1 SANDBOX_EXIT_ACTION=n SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
+    # Headless run, no tty; merge fixes into the local PR branch without prompting.
+    SANDBOX_NON_INTERACTIVE=1 SANDBOX_EXIT_ACTION=y SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
 else
     SANDBOX_RESTORE_REF="$ORIGINAL_REF" "$EXECUTABLE" "$PROMPT"
 fi

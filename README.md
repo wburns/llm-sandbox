@@ -48,7 +48,13 @@ fedora:latest
     `BOB_API_KEY` for this.
 - `pr-review-fix [--isx] [--batch <batch-id>] [--non-interactive] <pr-number> <bob|gemini|claude|codex|antigravity|enmaas>` – like `review-pr`, but
   starts the launcher with a prompt to use the `pr-review-fix` skill: review the PR and its reviewer comments, fix the valid
-  issues on the checked-out branch and log everything. Options behave as for `review-pr`.
+  issues on the checked-out branch and log everything. Options behave as for `review-pr`, except that
+  `--non-interactive` merges fixes into the local PR branch on exit. It does not push to GitHub. If merging fails,
+  the session branch or isx instance is preserved for recovery; check the output even if the command exits successfully.
+- `rebuild-pr [options] <PR-number | PR-URL | job-URL | run-URL> ...` – requeues the GitHub Actions build job using
+  `gh`. Supports `--repo OWNER/REPO`, `--debug`, `--dry-run`, `--comment TEXT`, and `--no-comment`.
+  The CLI posts a PR comment by default. Run `rebuild-pr --help` for details.
+- `llm-sandbox-mcp` – exposes these three commands as local MCP tools; see [MCP server](#mcp-server).
 - `fix-issue <issue-number> <bob|gemini|claude|codex|antigravity>` – reads the GitHub issue title with `gh`, creates and checks out a
   branch named `<issue-number>_<short_words_from_title>`, and starts the chosen launcher with a prompt to fix the
   issue using the `fix-github` skill.
@@ -92,9 +98,10 @@ bin/        launcher scripts and common-sandbox.sh
 backend/    container runtime selection (selector.sh) and one backend per runtime (podman/, docker/)
 deps/       per-OS dependency checks run by install.sh (darwin.sh, linux.sh, shared helpers in common.sh)
 images/     Dockerfiles for the base image and each agent image
+mcp/        Go source, pinned SDK dependencies, and tests for the MCP executable
 rules/      default agent rules, installed for each agent found on the host
 skills/     default agent skills, installed for each agent found on the host
-share/      helper files mounted into containers (claude-setup, bob-prompt, logseq-tracker)
+share/      helpers (claude-setup, bob-prompt, logseq-tracker) and the build-mcp compiler helper
 systemd/    service unit template
 justfile    image build / startup recipes
 install.sh  installer
@@ -129,6 +136,7 @@ VM's network, not the Mac's.
 ./install.sh              # install files, symlinks and the systemd user service
 ./install.sh --no-service # skip the systemd service
 ./install.sh --no-agent-config # don't copy rules/skills into ~/.bob, ~/.claude, ~/.gemini, ~/.codex, ~/.gemini/antigravity-cli
+./install.sh --no-mcp          # skip building and linking the optional MCP server
 ./install.sh --uninstall  # remove everything the installer created
 ```
 
@@ -140,7 +148,7 @@ ones (gh, fzf, a running container runtime, systemd on Linux) only produce a war
 By default:
 
 - files are copied to `~/.local/share/llm-sandbox`
-- commands are symlinked into `~/.local/bin`: `review-pr`, `pr-review-fix`, `fix-issue`, `llm-sandbox` and `common-sandbox`
+- commands are symlinked into `~/.local/bin`: `review-pr`, `pr-review-fix`, `rebuild-pr`, `llm-sandbox-mcp`, `fix-issue`, `llm-sandbox` and `common-sandbox`
   always, and `bob-sandbox` / `claude-sandbox` / `gemini-sandbox` / `codex-sandbox` / `antigravity-sandbox` only for agents whose config directory exists
   (a link from an earlier install for an agent that is no longer found is removed)
 - `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex` and
@@ -196,6 +204,88 @@ Both also drop the git registrations of sandbox worktrees whose directory is gon
 the sandbox has been used from). Session worktrees are locked while in use, so an agent running
 `git worktree prune` inside a container cannot remove the registrations of other sessions.
 Worktrees whose directory still exists are never touched.
+
+## MCP server
+
+The optional MCP server is a standalone Go executable supporting stdio and Streamable HTTP. Run `./install.sh` to build and
+install it. The installer uses Go 1.25+ if available; otherwise it builds inside a disposable `golang:1.25` container
+using your existing podman/docker backend. The first build needs network access to download the compiler image and
+Go modules. Build caches are temporary and removed afterward; the container image remains in your runtime's image store.
+Use `--no-mcp` to skip the server, or set `LLM_SANDBOX_MCP_BINARY=/absolute/path/to/llm-sandbox-mcp` to install an
+already compiled binary for your platform. A failed build stops before replacing your existing installation.
+
+At runtime the server needs no Go installation, Python, uv, or separately installed SDK packages. It does not download
+packages on startup. It runs as your user on the host that has your Git checkouts, authenticated `gh`, and configured
+sandbox/isx launchers. The existing agent launchers continue to use their containers or isx instances.
+
+To serve clients on another machine on your LAN, start it on the host with your checkouts and launchers:
+
+```bash
+llm-sandbox-mcp --listen 0.0.0.0:8080
+```
+
+Keep that process running and configure the remote MCP client with the Streamable HTTP URL
+`http://SERVER_LAN_IP:8080/mcp`, replacing `SERVER_LAN_IP` with the server machine's address. For clients using
+`mcpServers` JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "llm-sandbox": {
+      "url": "http://192.168.1.10:8080/mcp"
+    }
+  }
+}
+```
+
+Clients with other formats need the same URL and the Streamable HTTP transport (not legacy HTTP+SSE).
+`--listen` accepts any `HOST:PORT`; use a specific LAN IP to bind only that interface, or `127.0.0.1:8080` for local
+access. Allow inbound TCP traffic on the chosen port in the host firewall. Tool `directory` arguments refer to
+absolute checkout paths on the **server**, not the client machine.
+
+Set `LLM_SANDBOX_MCP_TOKEN` in the server environment to require a shared bearer token on every HTTP request.
+Configure the client to send `Authorization: Bearer <token>` (usually through its `headers` setting).
+Without this variable, any client that can reach the endpoint can call the tools with the server user's permissions.
+HTTP does not encrypt tokens or traffic; use HTTPS through a reverse proxy when encryption is needed.
+Cross-origin browser requests are rejected. Ctrl-C or SIGTERM stops the listener; running jobs continue independently.
+
+For local stdio clients, omit `--listen`. The client launches the process itself using this configuration:
+
+```json
+{
+  "mcpServers": {
+    "llm-sandbox": {
+      "command": "/home/you/.local/bin/llm-sandbox-mcp"
+    }
+  }
+}
+```
+
+Clients with a different configuration format need the same command and no arguments. To build directly from a checkout,
+run `./share/build-mcp`, then use `/absolute/path/to/llm-sandbox/build/llm-sandbox-mcp` as the command. The generated
+binary is ignored by Git. Linux and macOS on amd64 and arm64 are supported; container builds target the host platform.
+Ensure the server process's environment includes the host tools on `PATH` and any required credentials such as `BOB_API_KEY`.
+
+| Tool | Arguments and behavior |
+| --- | --- |
+| `review_pr` | Absolute local checkout `directory`, positive `pr_number`, `agent`, optional `isx` and `batch_id`. Reviews unattended and discards session edits. |
+| `pr_review_fix` | Same arguments; merges fixes into the local PR branch on exit, without pushing. |
+| `rebuild_pr` | Explicit `repository` (`OWNER/REPO`) and `targets` (list of PR numbers as strings, PR URLs, or Actions run/job URLs). Optional `debug`, `dry_run`, `post_comment`, and `comment`. Comments are off unless `post_comment=true`. |
+| `job_status` | `job_id`, optional byte `offset` and `limit` (default 16384, maximum 65536). Returns state, exit code, combined output, `next_offset`, and `has_more`. |
+
+The three command tools return a job ID immediately. Poll `job_status` until `completed`, `failed`, or `interrupted`;
+use `next_offset` to continue reading output. Always inspect the output: the launchers can report a merge conflict and
+preserve the session for recovery while exiting with code zero. A completed rebuild means the job was requeued,
+not that the build passed. Rebuilds can be retried with `dry_run=true` to preview the operation without changing GitHub.
+
+Runs continue after a client disconnect or server restart. Their state and logs are stored under
+`${XDG_STATE_HOME:-~/.local/state}/llm-sandbox/mcp` (override with `LLM_SANDBOX_MCP_STATE_DIR`). Reconnect using the
+same state directory and job ID. Logs remain until you remove them; remove only finished job directories.
+`pr_review_fix` merges locally, and `rebuild_pr` changes GitHub, so run the server with the same permissions you use for
+these commands yourself. Calling either tool starts the operation immediately.
+
+With Go 1.25+ installed, run `cd mcp && go test ./...` for the MCP SDK integration tests. After building the binary,
+`python3 -m unittest discover -s tests` checks installation and the CLI launchers using only Python's standard library.
 
 ## Opinionated defaults
 
