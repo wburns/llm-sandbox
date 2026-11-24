@@ -28,13 +28,22 @@
 #   4. The agent runs in the instance. When it exits, its commits are fetched and you
 #      choose to merge them into your local branch, keep the instance or discard it.
 #      Logseq logs written by logseq-tracker are synced to your Logseq graph.
+#      An instance can't be recovered once destroyed, so you are always asked to confirm
+#      before it is destroyed (except with -n, which runs unattended).
 #
-# Usage: <agent>-isx [--parent <template>] [--rebuild] [-n <prompt...> | <prompt...>]
+# Usage: <agent>-isx [--parent <template>] [--rebuild] [--resume] [--keep] [-n <prompt...> | <prompt...>]
 #   --parent <template>  parent of the repository's template (default: auto-detected;
 #                        env ISX_SANDBOX_PARENT). Only used when the template is created
 #                        or rebuilt.
 #   --rebuild            rebuild the repository's template from the current repository
 #                        first, e.g. to refresh its pre-built state
+#   --resume             list the instances kept from earlier sessions of this repository
+#                        and ask whether to connect to one of them (a shell in it, where its
+#                        agent session may still be running) or to create a new instance.
+#                        Not with -n.
+#   --keep               always keep the instance when the agent exits: nothing is merged or
+#                        destroyed (no questions asked); its work is fetched and the commands
+#                        to merge it or destroy the instance are printed. Works with -n.
 #   -n, --non-interactive <prompt...>
 #                        run the prompt unattended (the agent's headless mode, no tty, so
 #                        it can be scripted or run in parallel) and merge the result back
@@ -53,6 +62,8 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/common-sandbox.sh"  # ru
 CONFIG_DIR="$HOME/.config/incus-spawn"
 PARENT="${ISX_SANDBOX_PARENT:-}"
 REBUILD=false
+RESUME=false
+KEEP=false
 NON_INTERACTIVE=false
 PROMPT=""
 
@@ -62,6 +73,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --parent)  [ "$#" -ge 2 ] || die "--parent needs a template name"; PARENT="$2"; shift 2 ;;
         --rebuild) REBUILD=true; shift ;;
+        --resume)  RESUME=true; shift ;;
+        --keep)    KEEP=true; shift ;;
         -n|--non-interactive)
             [ "$#" -ge 2 ] || die "$1 needs a prompt, e.g. $(basename "$0") $1 \"fix the failing test\""
             NON_INTERACTIVE=true; PROMPT="${*:2}"; break ;;
@@ -70,6 +83,7 @@ while [ "$#" -gt 0 ]; do
         *)         PROMPT="$*"; break ;;
     esac
 done
+[ "$RESUME" = false ] || [ "$NON_INTERACTIVE" = false ] || die "--resume asks questions, so it can't be used with -n"
 
 # sanitize <text> <max length>: lowercase letters, digits and single hyphens
 sanitize() {
@@ -109,6 +123,31 @@ if [ -z "$PARENT" ]; then
     done
 fi
 
+# --- Resume: pick one of this repository's existing instances, or a new one ---
+RESUME_INSTANCE=""
+if [ "$RESUME" = true ]; then
+    [ -r /dev/tty ] || die "--resume needs a terminal"
+    names=() menu=()
+    # isx list --format=plain: name status ipv4 parent runtime created ...
+    while IFS=$'\t' read -r name status _ _ _ created _; do
+        names+=("$name")
+        menu+=("$(printf '  %d) %s (%s, created %s)' "${#names[@]}" "$name" "$status" "$created")")
+    done < <(isx list --format=plain | awk -F'\t' -v t="$TEMPLATE" '$4 == t')
+    if [ "${#names[@]}" -eq 0 ]; then
+        echo "ℹ️ No existing instances of $TEMPLATE; creating a new one."
+    else
+        echo "Existing instances for this repository:"
+        printf '%s\n' "${menu[@]}"
+        read -r -p "👉 Connect to which one? [number / N: create a new instance (default)]: " choice </dev/tty || choice=""
+        if [[ "$choice" =~ ^[1-9][0-9]*$ ]] && [ "$choice" -le "${#names[@]}" ]; then
+            RESUME_INSTANCE="${names[$((choice - 1))]}"
+            [ -z "$PROMPT" ] || echo "⚠️ Ignoring the prompt: it only applies to a new instance."
+        elif [[ -n "$choice" && ! "$choice" =~ ^[nN] ]]; then
+            die "invalid choice: $choice"
+        fi
+    fi
+fi
+
 # --- 2. The repository's template: create it if it's missing or changed, build it if needed ---
 DEFINITION="name: $TEMPLATE
 description: $(yaml_str "$ISX_AGENT_NAME sandbox for $REPO_DIR")
@@ -125,30 +164,37 @@ repos:
 workdir: ~/$INSTANCE_DIR_NAME
 default-action: $ISX_AGENT_TOOL
 "
-DEFINITION_FILE="$CONFIG_DIR/images/$TEMPLATE.yaml"
-if [ ! -f "$DEFINITION_FILE" ] || [ "$(cat "$DEFINITION_FILE")" != "${DEFINITION%$'\n'}" ]; then
-    findings="$(printf '%s' "$DEFINITION" | isx templates validate - --format=plain)" ||
-        die "the generated template is invalid:"$'\n'"$findings"
-    printf '%s\n' "$findings" | grep -v '^reach' | grep . >&2 || true
-    mkdir -p "$CONFIG_DIR/images"
-    printf '%s' "$DEFINITION" > "$DEFINITION_FILE"
-    echo "📝 Template $TEMPLATE (parent $PARENT) written to $DEFINITION_FILE"
+# Resuming connects to an existing instance, so there is nothing to create or build
+if [ -z "$RESUME_INSTANCE" ]; then
+    DEFINITION_FILE="$CONFIG_DIR/images/$TEMPLATE.yaml"
+    if [ ! -f "$DEFINITION_FILE" ] || [ "$(cat "$DEFINITION_FILE")" != "${DEFINITION%$'\n'}" ]; then
+        findings="$(printf '%s' "$DEFINITION" | isx templates validate - --format=plain)" ||
+            die "the generated template is invalid:"$'\n'"$findings"
+        printf '%s\n' "$findings" | grep -v '^reach' | grep . >&2 || true
+        mkdir -p "$CONFIG_DIR/images"
+        printf '%s' "$DEFINITION" > "$DEFINITION_FILE"
+        echo "📝 Template $TEMPLATE (parent $PARENT) written to $DEFINITION_FILE"
+    fi
+
+    # isx templates list --format=plain: name parent source description built built_at
+    # version_outdated definition_changed parent_rebuilt
+    IFS=$'\t' read -r _ _ _ _ built _ outdated changed parent_rebuilt < <(
+        isx templates list --format=plain | awk -F'\t' -v t="$TEMPLATE" '$1 == t' ) || true
+    if [ "$REBUILD" = true ] || [ "${built:-}" != true ] || [ "${outdated:-}" = true ] ||
+       [ "${changed:-}" = true ] || [ "${parent_rebuilt:-}" = true ]; then
+        echo "🏗️ Building template $TEMPLATE (this takes a while the first time)..."
+        isx build "$TEMPLATE" --yes
+    else
+        echo "♻️ Reusing template $TEMPLATE"
+    fi
 fi
 
-# isx templates list --format=plain: name parent source description built built_at
-# version_outdated definition_changed parent_rebuilt
-IFS=$'\t' read -r _ _ _ _ built _ outdated changed parent_rebuilt < <(
-    isx templates list --format=plain | awk -F'\t' -v t="$TEMPLATE" '$1 == t' ) || true
-if [ "$REBUILD" = true ] || [ "${built:-}" != true ] || [ "${outdated:-}" = true ] ||
-   [ "${changed:-}" = true ] || [ "${parent_rebuilt:-}" = true ]; then
-    echo "🏗️ Building template $TEMPLATE (this takes a while the first time)..."
-    isx build "$TEMPLATE" --yes
+# --- 3. A branch of it, on the user's branch (or the existing instance chosen above) ---
+if [ -n "$RESUME_INSTANCE" ]; then
+    INSTANCE="$RESUME_INSTANCE"
 else
-    echo "♻️ Reusing template $TEMPLATE"
+    INSTANCE="$ISX_AGENT_SHORT-$(sanitize "$REPO_NAME" 14)-$(sanitize "$BRANCH" 14)-$(date +%m%d%H%M%S)-$$"
 fi
-
-# --- 3. A branch of it, on the user's branch ---
-INSTANCE="$ISX_AGENT_SHORT-$(sanitize "$REPO_NAME" 14)-$(sanitize "$BRANCH" 14)-$(date +%m%d%H%M%S)-$$"
 SESSION_REF="refs/remotes/$INSTANCE/$BRANCH"
 SESSION_LOG_DIR="$LOGSEQ_LOG_DIR/$INSTANCE"
 REMOTE_ADDED=false
@@ -187,7 +233,7 @@ _merge_back() {
 _cleanup() {
     set +e
     trap - EXIT INT TERM
-    local keep=false discard=false action ref
+    local keep="$KEEP" discard=false action ref answer=n
     echo ""
     echo "🔍 Checking for work done in the instance..."
 
@@ -215,7 +261,7 @@ _cleanup() {
         if [ -z "$session_commit" ]; then
             echo "⚠️ The instance has no '$BRANCH' branch any more."
             keep=true
-        elif [ "$session_commit" = "$INITIAL_COMMIT" ]; then
+        elif git -C "$REPO_DIR" merge-base --is-ancestor "$session_commit" "$INITIAL_COMMIT"; then
             echo "ℹ️ No changes made during this session."
         else
             echo "💡 $ISX_AGENT_NAME made commits on $BRANCH:"
@@ -244,6 +290,15 @@ _cleanup() {
         done < <(git -C "$REPO_DIR" for-each-ref --format='%(refname)' "refs/remotes/$INSTANCE/" | grep -v '/HEAD$')
     fi
 
+    # A destroyed instance can't be recovered, so always ask first (a -n run is unattended)
+    if [ "$keep" = false ] && [ "$NON_INTERACTIVE" = false ]; then
+        [ -r /dev/tty ] && read -r -p "👉 Destroy instance $INSTANCE? This can't be undone [y/N]: " answer </dev/tty
+        case "$answer" in
+            [yY]*) ;;
+            *)     keep=true ;;
+        esac
+    fi
+
     if [ "$keep" = true ]; then
         echo "📌 Instance kept: $INSTANCE"
         echo "   isx shell $INSTANCE                                # open it again"
@@ -256,18 +311,39 @@ _cleanup() {
     fi
 }
 
-echo "🌿 Creating instance $INSTANCE from $TEMPLATE..."
-isx branch "$INSTANCE" --from "$TEMPLATE" --format=plain >/dev/null
-trap _cleanup EXIT
-trap 'exit 130' INT TERM
-# isx hands an instance its credential proofs when it prepares it (as isx run and
-# isx shell do), which a headless run through ssh would otherwise skip
-isx start "$INSTANCE"
+if [ -n "$RESUME_INSTANCE" ]; then
+    echo "🔌 Resuming instance $INSTANCE..."
+    isx start "$INSTANCE"
+    for _ in $(seq 15); do _ssh true 2>/dev/null && break; sleep 2; done
+    # The instance's branch is the one to merge back into, wherever this checkout is now
+    BRANCH="$(_ssh "cd $INSTANCE_REPO && git symbolic-ref --short -q HEAD")" ||
+        die "could not read the checked-out branch of $INSTANCE."
+    INITIAL_COMMIT="$(git -C "$REPO_DIR" rev-parse -q --verify "refs/heads/$BRANCH")" ||
+        die "branch '$BRANCH' of $INSTANCE doesn't exist in $REPO_DIR."
+    SESSION_REF="refs/remotes/$INSTANCE/$BRANCH"
+    trap _cleanup EXIT
+    trap 'exit 130' INT TERM
+else
+    echo "🌿 Creating instance $INSTANCE from $TEMPLATE..."
+    isx branch "$INSTANCE" --from "$TEMPLATE" --format=plain >/dev/null
+    trap _cleanup EXIT
+    trap 'exit 130' INT TERM
+    # isx hands an instance its credential proofs when it prepares it (as isx run and
+    # isx shell do), which a headless run through ssh would otherwise skip
+    isx start "$INSTANCE"
+fi
 
 # isx adds a remote named after the instance to the checkout the template was cloned from
 if ! git -C "$REPO_DIR" remote get-url "$INSTANCE" >/dev/null 2>&1; then
     git -C "$REPO_DIR" remote add "$INSTANCE" "isx://$INSTANCE/$INSTANCE_REPO"
     REMOTE_ADDED=true
+fi
+
+# An existing instance already has its code, rules and skills: just connect to it. When
+# the shell ends, the exit trap fetches its work and asks what to do with the instance.
+if [ -n "$RESUME_INSTANCE" ]; then
+    isx shell "$INSTANCE" || true
+    exit 0
 fi
 
 # The template holds the repository as it was when the template was built. Push the

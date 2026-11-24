@@ -25,14 +25,14 @@ fedora:latest
 - `bob-sandbox`, `claude-sandbox`, `gemini-sandbox`, `codex-sandbox`, `antigravity-sandbox` – launchers. Each creates a worktree of the current git
   repository on a temporary branch, starts the matching container, and on exit offers to merge the result.
   `<launcher> -n "<prompt>"` fires a one-shot task instead (see [Usage](#usage)).
-- `bob-isx`, `claude-isx`, `gemini-isx`, `codex-isx`, `enmaas-isx` `[--parent <template>] [--rebuild] [-n <prompt>]` – like the `-sandbox` launchers, but the
+- `bob-isx`, `claude-isx`, `gemini-isx`, `codex-isx`, `enmaas-isx` `[--parent <template>] [--rebuild] [--resume] [--keep] [-n <prompt>]` – like the `-sandbox` launchers, but the
   sandbox is an [isx](https://isx.run) instance (a full Linux workstation) instead of a container. They need `isx`
   (with `isx init` done) and the agent's credential configured in isx. The first run in a repository creates and builds
   an isx template for it and that agent (`isx-<repo>-<hash>-<agent>`, written to `~/.config/incus-spawn/images/`;
   `tpl-java` parent for Maven/Gradle projects, `tpl-dev` otherwise, or `--parent` / `ISX_SANDBOX_PARENT`). Later
   runs reuse it; `--rebuild` refreshes it. Each run branches the template, pushes your checked-out commit into the
   instance, checks out your current branch there and starts the agent. On exit the instance's commits are fetched over
-  the `isx://` remote and you choose to merge them into your branch, keep the instance or discard it. Uncommitted
+  the `isx://` remote and you choose to merge them into your branch, keep the instance or discard it. An instance can't be recovered, so you are always asked to confirm before it is destroyed (except with `-n`). `--resume` lists the repository's kept instances and asks whether to connect a shell to one of them or create a new instance. `--keep` never merges or destroys the instance, with or without `-n`. Uncommitted
   changes in your working tree are not copied, as with the other launchers. `-n` / `--non-interactive` (last, followed by
   the prompt) runs the prompt unattended in the agent's headless mode (`claude -p`, `gemini -p`, `codex exec`, `bob run`,
   `pi -p`) and merges the result back without asking (`SANDBOX_EXIT_ACTION=k` keeps the instance, `n` discards it). There
