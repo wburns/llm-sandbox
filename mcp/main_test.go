@@ -260,3 +260,32 @@ func TestReadPreviousJobFormat(t *testing.T) {
 		t.Fatalf("previous job unreadable: %v", result)
 	}
 }
+
+func TestSystemdInhibitWrapping(t *testing.T) {
+	f := setup(t)
+	f.stub(t, "review-pr", "echo executed")
+	fakeBin := t.TempDir()
+	fakeInhibit := filepath.Join(fakeBin, "systemd-inhibit")
+	script := "#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --what=*|--who=*|--why=*) shift ;;\n    *) break ;;\n  esac\ndone\nexec \"$@\"\n"
+	if err := os.WriteFile(fakeInhibit, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	started, err := f.app.startReview(context.Background(), "review-pr", reviewInput{Directory: f.repo, PRNumber: 123, Agent: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobData, err := loadJob(filepath.Join(f.app.stateDir, started.JobID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedPrefix := []string{"systemd-inhibit", "--what=idle:sleep", "--who=Background Script", "--why=Preventing sleep during execution", "bash", filepath.Join(f.app.binDir, "review-pr")}
+	if len(jobData.Command) < len(expectedPrefix) || !reflect.DeepEqual(jobData.Command[:len(expectedPrefix)], expectedPrefix) {
+		t.Fatalf("unexpected command: %v", jobData.Command)
+	}
+	status := f.wait(t, started.JobID)
+	if status.Status != "completed" || status.Output != "executed\n" {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+}

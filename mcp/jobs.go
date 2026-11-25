@@ -69,8 +69,12 @@ func (app *application) startJob(script string, arguments []string, directory st
 	if err := os.MkdirAll(jobDir, 0o700); err != nil {
 		return jobStarted{}, err
 	}
-	value := job{JobID: id, Status: "starting", Directory: directory,
-		Command: append([]string{"bash", filepath.Join(app.binDir, script)}, arguments...)}
+	cmd := []string{"bash", filepath.Join(app.binDir, script)}
+	if _, err := exec.LookPath("systemd-inhibit"); err == nil {
+		cmd = append([]string{"systemd-inhibit", "--what=idle:sleep", "--who=Background Script", "--why=Preventing sleep during execution"}, cmd...)
+	}
+	cmd = append(cmd, arguments...)
+	value := job{JobID: id, Status: "starting", Directory: directory, Command: cmd}
 	if err := saveJob(jobDir, value); err != nil {
 		return jobStarted{}, err
 	}
