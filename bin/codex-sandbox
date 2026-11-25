@@ -46,8 +46,33 @@ TOOL_PODMAN_ARGS=(
 
 # SANDBOX_NON_INTERACTIVE=1 (set by -n / --non-interactive) runs the prompt
 # headless with `codex exec`.
-CODEX_CMD=(codex)
-[ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ] && CODEX_CMD+=(exec)
+#
+# Headless, the container has no tty, so codex's stdout/stderr would be pipes. The npm
+# `codex` launcher is a Node process that sets O_NONBLOCK on the inherited pipe, and that
+# flag is shared with the native codex child. A burst of output (>~64KB) while the pipe is
+# full then fails with EAGAIN, and Rust panics ("failed printing to stderr", exit 101).
+# So codex writes to regular files, which can never block or fail that way, and `tail`
+# (an ordinary blocking writer) streams them to the container's stdout/stderr live.
+HEADLESS_SH=$(cat <<'EOF'
+out=$(mktemp); err=$(mktemp)
+"$@" >"$out" 2>"$err" &
+pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null' TERM INT
+# --pid makes each tail drain its file and exit once codex has exited.
+tail -f -s 0.2 -n +1 --pid="$pid" "$out" &
+tail -f -s 0.2 -n +1 --pid="$pid" "$err" >&2 &
+wait "$pid"; rc=$?
+# A trapped signal interrupts the first wait; keep waiting for codex itself.
+while kill -0 "$pid" 2>/dev/null; do wait "$pid"; rc=$?; done
+wait  # let the tails flush the last output
+exit "$rc"
+EOF
+)
+if [ "${SANDBOX_NON_INTERACTIVE:-}" = 1 ]; then
+    CODEX_CMD=(bash -c "$HEADLESS_SH" codex-headless codex exec)
+else
+    CODEX_CMD=(codex)
+fi
 
 # Codex's own sandbox can't nest inside the container, which is the sandbox here.
 # Run the container (pass any CLI command arguments, e.g. an initial prompt)
