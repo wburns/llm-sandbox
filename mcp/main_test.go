@@ -289,3 +289,24 @@ func TestSystemdInhibitWrapping(t *testing.T) {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 }
+
+func TestCredentialsDirectoryTokenInjection(t *testing.T) {
+	f := setup(t)
+	f.stub(t, "review-pr", `echo "GH_TOKEN=${GH_TOKEN:-none} GITHUB_TOKEN=${GITHUB_TOKEN:-none}"`)
+	credsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(credsDir, "github_pat"), []byte("secret-pat-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", credsDir)
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+
+	started, err := f.app.startReview(context.Background(), "review-pr", reviewInput{Directory: f.repo, PRNumber: 123, Agent: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := f.wait(t, started.JobID)
+	if status.Status != "completed" || status.Output != "GH_TOKEN=secret-pat-123 GITHUB_TOKEN=secret-pat-123\n" {
+		t.Fatalf("unexpected output: %+v", status)
+	}
+}

@@ -114,7 +114,21 @@ func runJob(directory, binDir string) error {
 	}
 	command := exec.Command(value.Command[0], value.Command[1:]...)
 	command.Dir = value.Directory
-	command.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env := os.Environ()
+	if credsDir := os.Getenv("CREDENTIALS_DIRECTORY"); credsDir != "" {
+		if token, err := os.ReadFile(filepath.Join(credsDir, "github_pat")); err == nil {
+			trimmed := strings.TrimSpace(string(token))
+			if trimmed != "" {
+				if os.Getenv("GH_TOKEN") == "" {
+					env = append(env, "GH_TOKEN="+trimmed)
+				}
+				if os.Getenv("GITHUB_TOKEN") == "" {
+					env = append(env, "GITHUB_TOKEN="+trimmed)
+				}
+			}
+		}
+	}
+	command.Env = append(env, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	err = command.Run()
 	code := 0

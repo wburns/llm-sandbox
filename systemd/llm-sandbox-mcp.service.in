@@ -4,8 +4,14 @@ Description=LLM sandbox MCP server (Streamable HTTP)
 [Service]
 Type=exec
 WorkingDirectory=%h
+LoadCredentialEncrypted=github_pat:%h/.config/credstore/github-mcp-pat.cred
 Environment="PATH=@BIN_DIR@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Environment=LLM_SANDBOX_MCP_LISTEN=0.0.0.0:8080
+Environment="GIT_ASKPASS=%h/.local/bin/git-mcp-askpass.sh"
+Environment="GIT_TERMINAL_PROMPT=0"
+Environment="GIT_CONFIG_COUNT=1"
+Environment="GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf"
+Environment="GIT_CONFIG_VALUE_0=git@github.com:"
 EnvironmentFile=-@CONFIG_DIR@/mcp.env
 ExecStart="@INSTALL_DIR@/libexec/llm-sandbox-mcp" --listen ${LLM_SANDBOX_MCP_LISTEN}
 Restart=on-failure
