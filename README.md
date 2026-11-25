@@ -54,7 +54,7 @@ fedora:latest
 - `rebuild-pr [options] <PR-number | PR-URL | job-URL | run-URL> ...` – requeues the GitHub Actions build job using
   `gh`. Supports `--repo OWNER/REPO`, `--debug`, `--dry-run`, `--comment TEXT`, and `--no-comment`.
   The CLI posts a PR comment by default. Run `rebuild-pr --help` for details.
-- `llm-sandbox-mcp` – exposes these three commands as local MCP tools; see [MCP server](#mcp-server).
+- `llm-sandbox-mcp` – exposes these commands as local MCP tools; see [MCP server](#mcp-server).
 - `fix-issue <issue-number> <bob|gemini|claude|codex|antigravity>` – reads the GitHub issue title with `gh`, creates and checks out a
   branch named `<issue-number>_<short_words_from_title>`, and starts the chosen launcher with a prompt to fix the
   issue using the `fix-github` skill.
@@ -148,7 +148,7 @@ ones (gh, fzf, a running container runtime, systemd on Linux) only produce a war
 By default:
 
 - files are copied to `~/.local/share/llm-sandbox`
-- commands are symlinked into `~/.local/bin`: `review-pr`, `pr-review-fix`, `rebuild-pr`, `llm-sandbox-mcp`, `fix-issue`, `llm-sandbox` and `common-sandbox`
+- commands are symlinked into `~/.local/bin`: `review-pr`, `pr-review-fix`, `rebuild-pr`, `push-remote`, `llm-sandbox-mcp`, `fix-issue`, `llm-sandbox` and `common-sandbox`
   always, and `bob-sandbox` / `claude-sandbox` / `gemini-sandbox` / `codex-sandbox` / `antigravity-sandbox` only for agents whose config directory exists
   (a link from an earlier install for an agent that is no longer found is removed)
 - `rules/` and `skills/` are copied into whichever of `~/.bob`, `~/.claude`, `~/.gemini`, `~/.codex` and
@@ -297,9 +297,10 @@ Ensure the server process's environment includes the host tools on `PATH` and an
 | `review_pr` | Absolute local checkout `directory`, positive `pr_number`, `agent`, optional `isx` and `batch_id`. Reviews unattended and discards session edits. |
 | `pr_review_fix` | Same arguments; merges fixes into the local PR branch on exit, without pushing. |
 | `rebuild_pr` | Explicit `repository` (`OWNER/REPO`) and `targets` (list of PR numbers as strings, PR URLs, or Actions run/job URLs). Optional `debug`, `dry_run`, `post_comment`, and `comment`. Comments are off unless `post_comment=true`. |
+| `push_remote` | Absolute local checkout `directory` and required `branch` name to push. Set `create_pr=true` to open a pull request after pushing; `title`, `body`, and `base` are optional (gh fills defaults from commits). Requires authenticated `gh`. |
 | `job_status` | `job_id`, optional byte `offset` and `limit` (default 16384, maximum 65536). Returns state, exit code, combined output, `next_offset`, and `has_more`. |
 
-The three command tools return a job ID immediately. Poll `job_status` until `completed`, `failed`, or `interrupted`;
+The command tools return a job ID immediately. Poll `job_status` until `completed`, `failed`, or `interrupted`;
 use `next_offset` to continue reading output. Always inspect the output: the launchers can report a merge conflict and
 preserve the session for recovery while exiting with code zero. A completed rebuild means the job was requeued,
 not that the build passed. Rebuilds can be retried with `dry_run=true` to preview the operation without changing GitHub.

@@ -36,6 +36,15 @@ type rebuildInput struct {
 	Comment     *string  `json:"comment,omitempty" jsonschema:"Override default comment text; requires post_comment"`
 }
 
+type pushInput struct {
+	Directory string  `json:"directory" jsonschema:"Absolute path to a local Git checkout"`
+	Branch    string  `json:"branch" jsonschema:"Branch name to push"`
+	CreatePR  bool    `json:"create_pr,omitempty" jsonschema:"Create a pull request after pushing"`
+	Title     *string `json:"title,omitempty" jsonschema:"PR title; used with --fill so GitHub may infer one if omitted"`
+	Body      *string `json:"body,omitempty" jsonschema:"PR body text"`
+	Base      *string `json:"base,omitempty" jsonschema:"Base branch for the PR; defaults to the repository default branch"`
+}
+
 type statusInput struct {
 	JobID  string `json:"job_id"`
 	Offset int64  `json:"offset,omitempty" jsonschema:"Byte offset; default zero"`
@@ -62,6 +71,11 @@ func (app *application) server() *mcp.Server {
 	mcp.AddTool(server, &mcp.Tool{Name: "rebuild_pr", Description: "Requeue GitHub Actions build jobs using rebuild-pr.sh. Requires explicit repository OWNER/REPO. Comments are off unless post_comment=true. dry_run previews without changing GitHub. Returns a job_id; completion means requeued, not build finished."},
 		func(_ context.Context, _ *mcp.CallToolRequest, input rebuildInput) (*mcp.CallToolResult, jobStarted, error) {
 			result, err := app.startRebuild(input)
+			return nil, result, err
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "push_remote", Description: "Push the current branch of a local Git checkout to its remote and optionally create a pull request. Requires authenticated gh. Set create_pr=true to open a PR after pushing; title, body, and base are optional (gh --fill infers them from commits). Returns a job_id for job_status."},
+		func(_ context.Context, _ *mcp.CallToolRequest, input pushInput) (*mcp.CallToolResult, jobStarted, error) {
+			result, err := app.startPush(input)
 			return nil, result, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "job_status", Description: "Read persistent job state, exit code, and combined stdout/stderr, including after reconnect. Use next_offset to continue reading bytes. completed, failed, and interrupted are terminal. Process success does not guarantee a merge or successful CI build.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
@@ -141,6 +155,30 @@ func (app *application) startRebuild(input rebuildInput) (jobStarted, error) {
 	}
 	arguments = append(arguments, "--")
 	return app.startJob("rebuild-pr.sh", append(arguments, input.Targets...), directory)
+}
+
+func (app *application) startPush(input pushInput) (jobStarted, error) {
+	if err := validateDirectory(input.Directory); err != nil {
+		return jobStarted{}, err
+	}
+	if input.Branch == "" {
+		return jobStarted{}, fmt.Errorf("branch is required")
+	}
+	arguments := []string{"--branch=" + input.Branch}
+	if input.CreatePR {
+		arguments = append(arguments, "--create-pr")
+	}
+	if input.Title != nil {
+		arguments = append(arguments, "--title="+*input.Title)
+	}
+	if input.Body != nil {
+		arguments = append(arguments, "--body="+*input.Body)
+	}
+	if input.Base != nil {
+		arguments = append(arguments, "--base="+*input.Base)
+	}
+	arguments = append(arguments, input.Directory)
+	return app.startJob("push-remote", arguments, input.Directory)
 }
 
 func validateDirectory(directory string) error {

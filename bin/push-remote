@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+USAGE="Usage: $0 [--branch <branch>] [--create-pr] [--title <title>] [--body <body>] [--base <base-branch>] <directory>"
+
+CREATE_PR=false
+BRANCH_ARG=""
+PR_TITLE=""
+PR_BODY=""
+PR_BASE=""
+DIRECTORY=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --branch)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --branch requires a value." >&2
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            BRANCH_ARG="$2"
+            shift 2
+            ;;
+        --branch=*)
+            BRANCH_ARG="${1#--branch=}"
+            shift
+            ;;
+        --create-pr)
+            CREATE_PR=true
+            shift
+            ;;
+        --title)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --title requires a value." >&2
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            PR_TITLE="$2"
+            shift 2
+            ;;
+        --title=*)
+            PR_TITLE="${1#--title=}"
+            shift
+            ;;
+        --body)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --body requires a value." >&2
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            PR_BODY="$2"
+            shift 2
+            ;;
+        --body=*)
+            PR_BODY="${1#--body=}"
+            shift
+            ;;
+        --base)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --base requires a value." >&2
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            PR_BASE="$2"
+            shift 2
+            ;;
+        --base=*)
+            PR_BASE="${1#--base=}"
+            shift
+            ;;
+        -*)
+            echo "Error: Unknown option '$1'." >&2
+            echo "$USAGE" >&2
+            exit 1
+            ;;
+        *)
+            if [[ -n "$DIRECTORY" ]]; then
+                echo "Error: Unexpected argument '$1'." >&2
+                echo "$USAGE" >&2
+                exit 1
+            fi
+            DIRECTORY="$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "$DIRECTORY" ]]; then
+    echo "Error: <directory> is required." >&2
+    echo "$USAGE" >&2
+    exit 1
+fi
+
+# Validate directory
+if [[ ! -d "$DIRECTORY" ]]; then
+    echo "Error: Directory '$DIRECTORY' does not exist." >&2
+    exit 1
+fi
+
+# Check we are inside a git repository
+if ! git -C "$DIRECTORY" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "Error: '$DIRECTORY' is not inside a Git repository." >&2
+    exit 1
+fi
+
+# Check for gh CLI availability (required for --create-pr and to get the remote)
+if ! command -v gh &>/dev/null; then
+    echo "Error: GitHub CLI ('gh') is not installed or not in PATH." >&2
+    exit 1
+fi
+
+if [[ -n "$BRANCH_ARG" ]]; then
+    # Validate the named branch exists locally
+    if ! git -C "$DIRECTORY" rev-parse --verify --quiet "refs/heads/${BRANCH_ARG}" >/dev/null; then
+        echo "Error: Branch '${BRANCH_ARG}' does not exist in '${DIRECTORY}'." >&2
+        exit 1
+    fi
+    BRANCH="$BRANCH_ARG"
+else
+    BRANCH="$(git -C "$DIRECTORY" rev-parse --abbrev-ref HEAD)"
+    if [[ "$BRANCH" == "HEAD" ]]; then
+        echo "Error: Detached HEAD — no branch checked out. Use --branch <name> or check out a branch first." >&2
+        exit 1
+    fi
+fi
+
+# Determine the remote (default: origin)
+REMOTE="$(git -C "$DIRECTORY" config --get branch."${BRANCH}".remote 2>/dev/null || echo "origin")"
+
+echo "Pushing branch '${BRANCH}' to remote '${REMOTE}'..."
+git -C "$DIRECTORY" push --set-upstream "$REMOTE" "$BRANCH"
+echo "✅ Pushed '${BRANCH}' to '${REMOTE}'."
+
+if [[ "$CREATE_PR" == true ]]; then
+    PR_ARGS=(pr create --fill)
+    if [[ -n "$PR_TITLE" ]]; then
+        PR_ARGS+=(--title "$PR_TITLE")
+    fi
+    if [[ -n "$PR_BODY" ]]; then
+        PR_ARGS+=(--body "$PR_BODY")
+    fi
+    if [[ -n "$PR_BASE" ]]; then
+        PR_ARGS+=(--base "$PR_BASE")
+    fi
+    echo "Creating pull request for branch '${BRANCH}'..."
+    gh -C "$DIRECTORY" "${PR_ARGS[@]}"
+fi
