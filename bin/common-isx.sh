@@ -2,6 +2,7 @@
 # common-isx.sh - Shared engine of the <agent>-isx launchers (bob-isx, claude-isx,
 # gemini-isx, codex-isx, enmaas-isx). Sourced by a launcher, which first sets:
 #   ISX_AGENT_TOOL   the agent's isx tool, e.g. gemini-cli (also its default action)
+#   ISX_AGENT_DEFAULT_ACTION  optional default action override; defaults to ISX_AGENT_TOOL
 #   ISX_AGENT_SHORT  short name used in template and instance names, e.g. gemini
 #   ISX_AGENT_NAME   display name, e.g. "Gemini CLI"
 #   ISX_AGENT_HEADLESS  the agent's non-interactive command, which gets the prompt
@@ -162,7 +163,7 @@ repos:
   - host-source: $(yaml_str "$REPO_DIR")
     path: ~/$INSTANCE_DIR_NAME
 workdir: ~/$INSTANCE_DIR_NAME
-default-action: $ISX_AGENT_TOOL
+default-action: ${ISX_AGENT_DEFAULT_ACTION:-$ISX_AGENT_TOOL}
 "
 # Resuming connects to an existing instance, so there is nothing to create or build
 if [ -z "$RESUME_INSTANCE" ]; then

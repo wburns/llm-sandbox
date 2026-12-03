@@ -2,7 +2,9 @@
 # shellcheck disable=SC2034  # read by common-isx.sh
 set -euo pipefail
 
-ISX_AGENT_TOOL="enmaas"
+ISX_AGENT_TOOL="pi: {provider: enmaas}
+  - enmaas"
+ISX_AGENT_DEFAULT_ACTION="pi"
 ISX_AGENT_SHORT="enmaas"
 ISX_AGENT_NAME="EnMaas CLI"
 ISX_AGENT_HEADLESS="pi -p"
